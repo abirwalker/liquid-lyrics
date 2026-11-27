@@ -165,7 +165,7 @@ export class FullscreenControls {
     this.seek.addEventListener('blur', () => { this.dragging = false; });
 
     timeline.append(this.seek, this.elapsed, this.remaining);
-    this.element.append(timeline, transport, this.trackActions.element);
+    this.element.append(timeline, transport, this.trackActions.element, this.trackActions.menu);
 
     this.volume.className = 'll-fullscreen-volume ll-fullscreen-top-right-capsule';
     this.muteBtn = document.createElement('button');
@@ -257,6 +257,7 @@ export class FullscreenControls {
       this.volume,
       ...transport.querySelectorAll('button'),
       ...this.trackActions.element.querySelectorAll<HTMLButtonElement>(':scope > button'),
+      this.trackActions.menu,
     ]);
   }
 

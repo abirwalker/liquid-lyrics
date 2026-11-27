@@ -25,7 +25,8 @@
 .ll-fullscreen-exit,
 .ll-fullscreen-top-right-capsule,
 .ll-fullscreen-transport button,
-.ll-track-actions > button {
+.ll-track-actions > button,
+.ll-track-menu {
   --ll-glass-filter: saturate(140%) blur(calc(20px * var(--ll-fullscreen-scale, 1))) brightness(1.05) var(--ll-lens, );
   --ll-glass-bg: radial-gradient(circle at var(--ll-px, 50%) var(--ll-py, 0%), rgb(255 255 255 / calc(var(--ll-glow) * 7% + var(--ll-touch) * 14%)), transparent 65%),
                  linear-gradient(180deg, rgb(255 255 255 / 25%), rgb(255 255 255 / 11%));
@@ -46,7 +47,8 @@
 .ll-fullscreen-exit::after,
 .ll-fullscreen-top-right-capsule::after,
 .ll-fullscreen-transport button::after,
-.ll-track-actions > button::after {
+.ll-track-actions > button::after,
+.ll-track-menu::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -207,20 +209,22 @@
 .ll-track-like[aria-pressed="true"] .ll-heart-fill { opacity: 1; }
 .ll-track-menu {
   position: absolute;
-  bottom: calc(100% + 8px);
-  right: calc(12px * var(--ll-fullscreen-scale, 1));
-  transform: translateX(calc(50% + var(--ll-menu-shift, 0px)));
+  left: var(--ll-menu-x, 0px);
+  bottom: calc(var(--ll-menu-y, 0px) + 8px);
+  transform: translateX(calc(-50% + var(--ll-menu-shift, 0px)));
   min-width: 210px;
   width: max-content;
   max-width: min(320px, 80vw);
   box-sizing: border-box;
   padding: 6px;
-  border: 1px solid rgb(255 255 255 / 22%);
+  border: 0;
   border-radius: 14px;
-  background: rgb(28 32 38 / 52%);
-  backdrop-filter: blur(32px) saturate(165%);
-  -webkit-backdrop-filter: blur(32px) saturate(165%);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 14%), 0 16px 36px #0005;
+  /* Menus carry text, so their glass is darker and more frosted than the controls'. */
+  --ll-glass-filter: saturate(140%) blur(28px) brightness(0.9) var(--ll-lens, );
+  background: linear-gradient(180deg, rgb(255 255 255 / 9%), rgb(255 255 255 / 3%)), rgb(24 24 28 / 50%);
+  backdrop-filter: var(--ll-glass-filter);
+  -webkit-backdrop-filter: var(--ll-glass-filter);
+  box-shadow: var(--ll-glass-shadow), 0 16px 36px rgb(0 0 0 / 28%);
   animation: ll-track-menu-open 180ms cubic-bezier(0.2, 0, 0, 1);
 }
 @keyframes ll-track-menu-open {
@@ -765,7 +769,8 @@
   .ll-fullscreen-top-right-capsule,
   .ll-fullscreen-transport button:is(:hover, :active),
   .ll-track-actions > button:is(:hover, :active),
-  .ll-fullscreen-controls .ll-fullscreen-secondary::before {
+  .ll-fullscreen-controls .ll-fullscreen-secondary::before,
+  .ll-track-menu {
     background: rgb(40 40 44 / 92%);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
@@ -775,7 +780,8 @@
   .ll-fullscreen-exit::after,
   .ll-fullscreen-top-right-capsule::after,
   .ll-fullscreen-transport button::after,
-  .ll-track-actions > button::after { background: rgb(255 255 255 / 75%); }
+  .ll-track-actions > button::after,
+  .ll-track-menu::after { background: rgb(255 255 255 / 75%); }
 }
 
 @media (max-width: 680px) {

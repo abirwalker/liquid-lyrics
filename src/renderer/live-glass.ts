@@ -15,7 +15,9 @@ export class LiveGlass {
       if (!(target instanceof HTMLElement)) continue;
       // offsetWidth ignores the hover and press transforms, so the map matches the layout box.
       const { offsetWidth: w, offsetHeight: h } = target;
-      if (w && h) target.style.setProperty('--ll-lens', this.lens(w, h));
+      if (!w || !h) continue;
+      const radius = Math.min(parseFloat(getComputedStyle(target).borderTopLeftRadius) || 0, w / 2, h / 2);
+      target.style.setProperty('--ll-lens', this.lens(w, h, radius));
     }
   });
   private frame = 0;
@@ -85,11 +87,11 @@ export class LiveGlass {
     }
   };
 
-  // Displacement map for a pill or circle: neutral in the middle, pulling samples inward near
+  // Displacement map for a rounded rectangle: neutral in the middle, pulling samples inward near
   // the rim so the backdrop bends like a convex edge. The squared falloff keeps the centre
   // undistorted, which is what reads as glass rather than a warped picture.
-  private lens(w: number, h: number) {
-    const key = `${w}x${h}`;
+  private lens(w: number, h: number, radius: number) {
+    const key = `${w}x${h}r${Math.round(radius)}`;
     const cached = this.lenses.get(key);
     if (cached) return cached;
 
@@ -99,7 +101,6 @@ export class LiveGlass {
     const context = canvas.getContext('2d');
     if (!context) return '';
     const image = context.createImageData(w, h);
-    const radius = Math.min(w, h) / 2;
     const rim = Math.max(3, radius * 0.35);
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
