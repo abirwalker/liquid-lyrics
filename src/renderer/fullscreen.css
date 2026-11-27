@@ -78,7 +78,10 @@
 .ll-fullscreen-controls .ll-fullscreen-secondary[aria-pressed="true"]::after { opacity: 1; }
 .ll-fullscreen .ll-layout { inset-block: 0; }
 .ll-fullscreen .ll-track-panel { position: relative; animation: none; }
-.ll-fullscreen .ll-track-title { padding-inline-end: calc(52px * var(--ll-fullscreen-scale, 1)); }
+/* The like and more buttons (52px wide) are taller than one title line, so they reach into the
+   artist line too; both lines keep clear of them, with an 8px gap. */
+.ll-fullscreen .ll-track-title,
+.ll-fullscreen .ll-track-artist { padding-inline-end: calc(60px * var(--ll-fullscreen-scale, 1)); }
 .ll-track-actions {
   position: absolute;
   right: 0;
@@ -377,7 +380,8 @@
 .ll-track-menu button:first-child,
 .ll-track-menu button:last-child { margin-block: 1px; }
 @media (max-width: 679px) {
-  .ll-fullscreen .ll-track-title { padding-inline-end: 0; }
+  .ll-fullscreen .ll-track-title,
+  .ll-fullscreen .ll-track-artist { padding-inline-end: 0; }
   .ll-track-actions { position: relative; top: auto; justify-content: flex-end; margin-top: 8px; }
 }
 .ll-fullscreen .ll-track-cover:empty { background: #ffffff08; }
