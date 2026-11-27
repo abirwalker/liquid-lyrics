@@ -1,4 +1,5 @@
 import './fullscreen.css';
+import { LiveGlass } from './live-glass';
 import { TrackActions } from './track-actions';
 
 const SYMBOLS = {
@@ -88,6 +89,7 @@ export class FullscreenControls {
   private volumePointerFocused = false;
   private volumeCommitTimer: ReturnType<typeof setTimeout> | undefined;
   private volumeCollapseTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly glass: LiveGlass;
 
   constructor(exit: () => void) {
     this.element.className = 'll-fullscreen-controls';
@@ -250,7 +252,12 @@ export class FullscreenControls {
     });
     this.volume.append(this.muteBtn, this.volumeRange, speakerMax);
     this.volume.hidden = !player?.setVolume || !player?.getVolume;
-
+    this.glass = new LiveGlass([
+      this.exitButton,
+      this.volume,
+      ...transport.querySelectorAll('button'),
+      ...this.trackActions.element.querySelectorAll<HTMLButtonElement>(':scope > button'),
+    ]);
   }
 
   dispose() {
@@ -262,6 +269,7 @@ export class FullscreenControls {
       this.volumeRange.releasePointerCapture(pointerId);
     }
     this.volume.classList.remove('ll-volume-active');
+    this.glass.dispose();
     this.trackActions.dispose();
   }
 
