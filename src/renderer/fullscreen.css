@@ -137,6 +137,9 @@
   fill: currentColor;
   transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);
 }
+.ll-track-actions > button:active svg {
+  transform: scale(0.86);
+}
 .ll-track-like[aria-pressed="true"] {
   color: #fff;
 }
