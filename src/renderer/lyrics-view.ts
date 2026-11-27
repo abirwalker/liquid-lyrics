@@ -20,12 +20,44 @@ const PROVIDER_CREDITS = new Map([
 const LYRIC_ALIGN_POSITION = 0.35;
 const CREDITS_END_POSITION = 0.7;
 const SKELETON_LINE_COUNT = 5;
+const IDLE_POLL_MS = 250;
+// AMLL's seek spring is underdamped, so mass sets the overshoot: ~3% at 1.1, ~5% at 1.3.
+// 1.1 is a touch softer than AMLL's 0.9 without bouncing on line changes; long jumps and the entry animation bounce.
+const CALM_SPRING_MASS = 1.1;
+const BOUNCY_SPRING_MASS = 1.3;
+const SHORT_JUMP_LINES = 3;
+const EMPHASIS_SETTLE_MS = 250;
+
+let syllableEmphasisChecked = false;
+
+// AMLL 0.7 (#632) emphasizes a syllable-split word only when the whole word is 2-7 letters, so long words
+// with a held last syllable ("com·pro·mise") lost their glow. Bring back 0.6's rule, where any qualifying
+// syllable counts; the animation itself stays 0.7's. Remove if AMLL makes this configurable.
+function restoreSyllableEmphasis(lineClass: any): boolean {
+  const base = Object.getPrototypeOf(lineClass);
+  const buildWord = lineClass?.prototype?.buildWord;
+  if (typeof base?.shouldEmphasize !== 'function' || typeof buildWord !== 'function') return false;
+  const shouldEmphasize = base.shouldEmphasize.bind(base);
+  let syllables: unknown[] | null = null;
+  lineClass.prototype.buildWord = function (input: unknown, main: unknown) {
+    syllables = Array.isArray(input) && input.length > 1 ? input : null;
+    try {
+      return buildWord.call(this, input, main);
+    } finally {
+      syllables = null;
+    }
+  };
+  base.shouldEmphasize = (word: unknown) =>
+    shouldEmphasize(word) || (syllables?.some(syllable => shouldEmphasize(syllable)) ?? false);
+  return true;
+}
 
 class CreditsLyricPlayer extends DomLyricPlayer {
   private cachedFooterOffset: number | null = null;
   private lastContainerWidth = 0;
   private lastBuiltWidth = 0;
   private lastContainerHeight = 0;
+  private lastSpringIndex: number | null = null;
 
   public invalidateFooterOffset() {
     this.cachedFooterOffset = null;
@@ -76,13 +108,24 @@ class CreditsLyricPlayer extends DomLyricPlayer {
         this.size[1] = rect.height;
       }
     }
+    // The previous track's scroll index must not decide whether this track's first scroll bounces.
+    this.lastSpringIndex = null;
     super.rebuildLyricView(initialTime);
-    this.setLinePosYSpringParams({ mass: 1.3 });
     this.lastBuiltWidth = this.getElement().isConnected ? this.size[0] : 0;
   }
 
   public override buildLyricGroups() {
     super.buildLyricGroups();
+    if (!syllableEmphasisChecked && this.currentLyricGroups.length) {
+      syllableEmphasisChecked = true;
+      // AMLL's line class is private and only reachable from a built line, so the first set is built again.
+      if (restoreSyllableEmphasis(this.currentLyricGroups[0].mainLine.constructor)) {
+        for (const group of this.currentLyricGroups) {
+          group.mainLine.rebuildElement();
+          group.bgLine?.rebuildElement();
+        }
+      }
+    }
     for (const group of this.currentLyricGroups) {
       this.decorateLyricLine(group.mainLine);
       if (group.bgLine) this.decorateLyricLine(group.bgLine);
@@ -101,29 +144,100 @@ class CreditsLyricPlayer extends DomLyricPlayer {
   private decorateLyricLine(line: any) {
     if (!line || line.__llDecorated) return;
     line.__llDecorated = true;
+    const cancelSettle = this.settleOnDisable(line);
     const origRebuild = line.rebuildElement.bind(line);
     line.rebuildElement = () => {
-      line.__llMaskW = 0;
-      line.__llMaskH = 0;
+      // A pending settle would pause, and so revive, the animations the rebuild cancels.
+      cancelSettle();
       origRebuild();
     };
-    const origUpdateMask = line.updateMaskImageSync.bind(line);
-    line.updateMaskImageSync = () => {
-      origUpdateMask();
-      const el = line.getElement() as HTMLElement | undefined;
-      if (el) {
-        line.__llMaskW = el.clientWidth;
-        line.__llMaskH = el.clientHeight;
+    const origDispose = line.dispose.bind(line);
+    line.dispose = () => {
+      cancelSettle();
+      origDispose();
+    };
+    // AMLL 0.7 reads padding from the first word only and applies it to every word, but our CSS pads
+    // normal words .15em and leaves emphasized words at AMLL's 1em. A line starting with an emphasized
+    // word then gets every highlight slice too narrow, lighting only part of each word.
+    if (typeof line.measureWords === 'function') {
+      line.measureWords = () => {
+        const paddingByClass = new Map<string, number>();
+        for (const word of line.splittedWords ?? []) {
+          const el = word.mainElement as HTMLElement | undefined;
+          if (!el) {
+            word.width = word.height = word.padding = 0;
+            continue;
+          }
+          let padding = paddingByClass.get(el.className);
+          if (padding === undefined) {
+            padding = Number.parseFloat(getComputedStyle(el).paddingLeft) || 0;
+            paddingByClass.set(el.className, padding);
+          }
+          word.padding = padding;
+          word.width = el.clientWidth - padding * 2;
+          word.height = el.clientHeight - padding * 2;
+        }
+      };
+    }
+  }
+
+  // Temporary fix for AMLL's LyricLineEl.disable(): it reverse-plays floats at normal speed, so they
+  // keep rewinding through their whole start delay after the visible sink, and it leaves emphasis
+  // running (enlarged) on the inactive line. Sent upstream as amll-dev/applemusic-like-lyrics#653.
+  // The maintainer is reworking that PR: remove this only if AMLL's version settles as quickly without a snap.
+  private settleOnDisable(line: any): () => void {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const animations = (): Animation[] =>
+      (line.splittedWords ?? []).flatMap((word: any) => word.elementAnimations ?? []);
+    const origEnable = line.enable.bind(line);
+    line.enable = (...args: unknown[]) => {
+      clearTimeout(timer);
+      return origEnable(...args);
+    };
+    const origDisable = line.disable.bind(line);
+    line.disable = () => {
+      clearTimeout(timer);
+      // Read times before AMLL's reverse play(), which moves a float sitting at 0 to its end.
+      const before = new Map(animations().map(a => [a, Number(a.currentTime ?? 0)]));
+      origDisable();
+      const settling: Animation[] = [];
+      let settleMs = 0;
+      for (const [a, time] of before) {
+        const timing = a.effect?.getComputedTiming();
+        const delay = Number(timing?.delay ?? 0);
+        const end = delay + Number(timing?.duration ?? 0);
+        const current = Math.min(time, end);
+        const emphasis = a.id.startsWith('emphasize-word');
+        // 'emphasize-word-float' lifts each emphasized letter and, like 'float-word', ends raised.
+        const glow = emphasis && a.id !== 'emphasize-word-float';
+        if (current <= delay) {
+          a.pause();
+          a.currentTime = 0;
+          continue;
+        }
+        // The glow ends at rest; floats end raised and still need to sink.
+        if (glow && current >= end) continue;
+        // The glow peaks at its midpoint: past it, finishing forward reaches rest, while reversing
+        // would grow the word back up through the peak.
+        const forward = glow && current - delay > (end - delay) / 2;
+        const remaining = forward ? end - current : current - delay;
+        // Word floats keep AMLL's sink speed; both emphasis parts settle together within EMPHASIS_SETTLE_MS.
+        const rate = emphasis ? Math.max(1, remaining / EMPHASIS_SETTLE_MS) : 1;
+        a.playbackRate = forward ? rate : -rate;
+        a.play();
+        settling.push(a);
+        settleMs = Math.max(settleMs, remaining / rate);
+      }
+      if (settling.length) {
+        timer = setTimeout(() => {
+          for (const a of settling) {
+            a.pause();
+            a.currentTime = 0;
+          }
+        }, settleMs);
       }
     };
-    const origOnSizeChange = line.onLineSizeChange.bind(line);
-    line.onLineSizeChange = (size: [number, number]) => {
-      const el = line.getElement() as HTMLElement | undefined;
-      if (line.built && el && el.clientWidth > 0 && el.clientWidth === line.__llMaskW && el.clientHeight === line.__llMaskH) {
-        return;
-      }
-      origOnSizeChange(size);
-    };
+    return () => clearTimeout(timer);
   }
 
   private resetOffscreenLineAnimations(line: any) {
@@ -167,8 +281,8 @@ class CreditsLyricPlayer extends DomLyricPlayer {
       }
     }
     (this as any).seekDetector?.reset();
+    this.lastSpringIndex = null;
     this.setCurrentTime(initialTime, true);
-    this.setLinePosYSpringParams({ mass: 1.3 });
     for (const group of this.currentLyricGroups) {
       if (group.opacity > 0) {
         group.posY.setPosition(window.innerHeight * 2);
@@ -208,6 +322,19 @@ class CreditsLyricPlayer extends DomLyricPlayer {
 
   constructor() {
     super();
+    // AMLL retunes stiffness/damping on every scroll target change but cannot tell a
+    // one-line seek from a long one; pick the mass from how many lines the target moved.
+    const origUpdateSpring = (this as any).updateSpringParams?.bind(this);
+    if (origUpdateSpring) {
+      (this as any).updateSpringParams = (isInterludeActive: boolean, isSeeking: boolean, isEndOfSong: boolean) => {
+        origUpdateSpring(isInterludeActive, isSeeking, isEndOfSong);
+        const index = (this as any).timelineController?.getSnapshot().scrollToIndex;
+        const known = typeof index === 'number';
+        const longJump = !known || this.lastSpringIndex === null || Math.abs(index - this.lastSpringIndex) > SHORT_JUMP_LINES;
+        this.lastSpringIndex = known ? index : null;
+        this.setLinePosYSpringParams({ mass: isSeeking && longJump ? BOUNCY_SPRING_MASS : CALM_SPRING_MASS });
+      };
+    }
     const layoutCalc = (this as any).layoutCalculator;
     if (layoutCalc) {
       if (layoutCalc.setLineHeight) {
@@ -332,6 +459,9 @@ export class LyricsView {
   private backingCues: Array<{ element: HTMLElement; wrapper: HTMLElement; startMs: number; endMs: number; inferred: boolean }> = [];
   private isOpen = false;
   private animFrameId: number | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private frameErrorLogged = false;
+  private resizeWake = new ResizeObserver(() => this.wakeLoop());
   private lastFrameTime = performance.now();
   private hiddenSiblings = new Map<HTMLElement, string>();
   private hostObserver = new MutationObserver(() => this.hideHostContent());
@@ -353,7 +483,7 @@ export class LyricsView {
     this.player = new CreditsLyricPlayer();
     this.applyMotionPreference();
     this.player.setWordFadeWidth(0.5);
-    this.player.setLinePosYSpringParams({ mass: 1.3 });
+    this.player.setLinePosYSpringParams({ mass: CALM_SPRING_MASS });
     this.player.setReadingPosition(LYRIC_ALIGN_POSITION);
     this.player.setOptimizeOptions({ tryAdvanceStartTime: false });
 
@@ -411,6 +541,14 @@ export class LyricsView {
       }
     }, { signal: this.events.signal });
     this.reducedMotion.addEventListener('change', () => this.applyMotionPreference(), { signal: this.events.signal });
+
+    // The paused loop sleeps; these are the inputs that can move lines before the next poll.
+    for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const) {
+      this.overlay.addEventListener(type, this.wakeLoop, { capture: true, passive: true, signal: this.events.signal });
+    }
+    this.resizeWake.observe(playerElement);
+    globalThis.Spicetify?.Player.addEventListener('onplaypause', this.wakeLoop);
+    globalThis.Spicetify?.Player.addEventListener('onprogress', this.wakeLoop);
   }
 
   // Spotify's search box, context menus and dialogs use Escape to dismiss themselves;
@@ -445,6 +583,7 @@ export class LyricsView {
   }
 
   public setLyrics(result: LyricsResult | null) {
+    this.frameErrorLogged = false;
     if (!result || result.instrumental) {
       this.showStatus(result?.instrumental ? 'Instrumental track' : getNoLyricsMessage());
       return;
@@ -503,6 +642,7 @@ export class LyricsView {
     this.player.update(0);
     this.lastPlaying = null;
     this.lastProgress = progress;
+    this.wakeLoop();
   }
 
   private refreshBackingCues() {
@@ -517,6 +657,10 @@ export class LyricsView {
 
   public setLoading() {
     this.showStatus('Looking for lyrics…', true);
+  }
+
+  public setUnreachable() {
+    this.showStatus('Can’t reach the lyrics servers right now');
   }
 
   private makeSkeleton(message: string): Node[] {
@@ -541,6 +685,7 @@ export class LyricsView {
     const footer = this.overlay.querySelector('.ll-credits');
     footer?.replaceWith(this.makeCredits(this.creditResult));
     this.player.invalidateFooterOffset();
+    this.wakeLoop();
   }
 
   private makeCredits(result: LyricsResult): HTMLElement {
@@ -650,18 +795,19 @@ export class LyricsView {
       // Serialize texture uploads so an old track cannot overwrite a newer one.
       this.artworkTask = this.artworkTask.then(async () => {
         if (version !== this.artworkVersion) return;
-        this.pruneStaleBackgroundMeshes(1);
         await background.setAlbum(image);
         if (version !== this.artworkVersion || !this.isOpen) {
-          this.pruneStaleBackgroundMeshes(1);
-          if (!this.isOpen) background.pause();
+          // AMLL drops faded-out meshes in its render loop, which does not run while paused.
+          if (!this.isOpen) {
+            this.pruneStaleBackgroundMeshes(1);
+            background.pause();
+          }
           return;
         }
         this.pruneStaleBackgroundMeshes(2);
         background.getElement().dataset.ready = 'true';
         background.resume();
         background.setStaticMode(this.reducedMotion.matches || !globalThis.Spicetify?.Player.isPlaying());
-        if (!this.isOpen) background.pause();
         setTimeout(() => {
           if (version === this.artworkVersion) {
             this.pruneStaleBackgroundMeshes(1);
@@ -888,6 +1034,9 @@ export class LyricsView {
 
   public dispose() {
     this.events.abort();
+    this.resizeWake.disconnect();
+    globalThis.Spicetify?.Player.removeEventListener('onplaypause', this.wakeLoop);
+    globalThis.Spicetify?.Player.removeEventListener('onprogress', this.wakeLoop);
     this.unmount();
     this.pruneStaleBackgroundMeshes(0);
     this.background?.dispose();
@@ -903,8 +1052,17 @@ export class LyricsView {
     this.lastFrameTime = performance.now();
     this.lastPlaying = null;
     this.lastProgress = null;
-    if (this.animFrameId === null) this.animFrameId = requestAnimationFrame(this.onFrame);
+    if (this.animFrameId === null && this.idleTimer === null) this.animFrameId = requestAnimationFrame(this.onFrame);
   }
+
+  private wakeLoop = () => {
+    if (this.idleTimer === null) return;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    // Springs must not advance by the time spent asleep.
+    this.lastFrameTime = performance.now();
+    this.animFrameId = requestAnimationFrame(this.onFrame);
+  };
 
   private updateCreditFocus(progress: number) {
     const readable = this.finalLyricStart !== null && progress >= this.finalLyricStart;
@@ -929,64 +1087,74 @@ export class LyricsView {
   }
 
   private stopLoop() {
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
     if (this.animFrameId === null) return;
     cancelAnimationFrame(this.animFrameId);
     this.animFrameId = null;
   }
 
   private onFrame = (now: number) => {
-    if (this.fullscreen) this.fullscreenControls?.update();
-    if (!this.isOpen) {
-      this.animFrameId = null;
-      return;
+    this.animFrameId = null;
+    if (!this.isOpen) return;
+    let active = true;
+    try {
+      active = this.renderFrame(now);
+    } catch (error) {
+      // Keep the loop alive: one bad frame (e.g. an AMLL internal changing shape) must not freeze lyrics until reopen.
+      if (!this.frameErrorLogged) {
+        this.frameErrorLogged = true;
+        logger.error('[Liquid Lyrics] Lyrics frame failed:', error);
+      }
     }
+    if (!this.isOpen || this.animFrameId !== null || this.idleTimer !== null) return;
+    if (active) this.animFrameId = requestAnimationFrame(this.onFrame);
+    // Paused and settled: poll slowly for changes that fire no event, such as volume in fullscreen.
+    else this.idleTimer = setTimeout(this.wakeLoop, IDLE_POLL_MS);
+  };
 
-    const deltaMs = Math.min(now - this.lastFrameTime, 100);
+  private renderFrame(now: number): boolean {
+    if (this.fullscreen) this.fullscreenControls?.update();
+    const deltaMs = Math.min(Math.max(now - this.lastFrameTime, 0), 100);
     this.lastFrameTime = now;
     const spotifyPlayer = globalThis.Spicetify?.Player;
-    if (spotifyPlayer) {
-      if (this.player.size[1] <= 0) {
-        const rect = this.player.getElement().getBoundingClientRect();
-        if (rect.height > 0) {
-          this.player.size[0] = rect.width;
-          this.player.size[1] = rect.height;
-        } else {
-          this.animFrameId = requestAnimationFrame(this.onFrame);
-          return;
-        }
-      }
-      const playing = spotifyPlayer.isPlaying();
-      if (playing !== this.lastPlaying) {
-        if (playing) {
-          (this.player as any).seekDetector?.reset();
-          this.player.resume();
-        } else {
-          this.player.pause();
-        }
-        this.background?.setStaticMode(!playing || this.reducedMotion.matches);
-        this.background?.resume();
-        this.lastPlaying = playing;
-      }
-      if (this.mountFrame !== null && this.lines.length > 0) {
-        this.animFrameId = requestAnimationFrame(this.onFrame);
-        return;
-      }
-      let progress = this.getProgress();
-      const seeking = this.lastProgress === null || Math.abs(progress - this.lastProgress) > 1000;
-      if (playing && !seeking && this.lastProgress !== null && progress < this.lastProgress && this.lastProgress - progress < 200) {
-        progress = this.lastProgress;
-      }
-      const progressChanged = progress !== this.lastProgress;
-      if (playing || seeking || progressChanged) {
-        this.player.setCurrentTime(progress, seeking);
-        this.updateCreditFocus(progress);
-        this.lastProgress = progress;
-      }
-      if (playing || seeking || progressChanged || this.player.hasActiveAnimations()) {
-        this.player.update(deltaMs);
-        this.updateTimedBacking(progress);
-      }
+    if (!spotifyPlayer) return false;
+    if (this.player.size[1] <= 0) {
+      const rect = this.player.getElement().getBoundingClientRect();
+      // Hidden behind a status message: sleep. The resize observer wakes the loop once the player shows.
+      if (rect.height <= 0) return false;
+      this.player.size[0] = rect.width;
+      this.player.size[1] = rect.height;
     }
-    this.animFrameId = requestAnimationFrame(this.onFrame);
-  };
+    const playing = spotifyPlayer.isPlaying();
+    if (playing !== this.lastPlaying) {
+      if (playing) {
+        (this.player as any).seekDetector?.reset();
+        this.player.resume();
+      } else {
+        this.player.pause();
+      }
+      this.background?.setStaticMode(!playing || this.reducedMotion.matches);
+      this.background?.resume();
+      this.lastPlaying = playing;
+    }
+    if (this.mountFrame !== null && this.lines.length > 0) return true;
+    let progress = this.getProgress();
+    const seeking = this.lastProgress === null || Math.abs(progress - this.lastProgress) > 1000;
+    if (playing && !seeking && this.lastProgress !== null && progress < this.lastProgress && this.lastProgress - progress < 200) {
+      progress = this.lastProgress;
+    }
+    const progressChanged = progress !== this.lastProgress;
+    if (playing || seeking || progressChanged) {
+      this.player.setCurrentTime(progress, seeking);
+      this.updateCreditFocus(progress);
+      this.lastProgress = progress;
+    }
+    const animating = playing || seeking || progressChanged || this.player.hasActiveAnimations();
+    if (animating) {
+      this.player.update(deltaMs);
+      this.updateTimedBacking(progress);
+    }
+    return animating;
+  }
 }

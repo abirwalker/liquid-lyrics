@@ -297,7 +297,7 @@ button[data-testid="lyrics-button"],
   outline-offset: -2px;
 }
 
-/* AMLL 0.6.0 private selectors: keep these covered by the browser fixtures. */
+/* AMLL 0.7.2 private selectors: keep these covered by the browser fixtures. */
 #liquid-lyrics-overlay .FmKaba_lyricLineWrapper {
   padding-block: .6em;
   will-change: transform, opacity, filter;
@@ -306,6 +306,13 @@ button[data-testid="lyrics-button"],
 #liquid-lyrics-overlay .FmKaba_lyricLine {
   content-visibility: visible;
   contain-intrinsic-size: none;
+}
+
+/* AMLL 0.7 positions the dim copy assuming margin 0, but the copy keeps .FmKaba_lyricMainLine (-1em).
+   A stylesheet from an older copy (AMLL 0.6, no dim rules) loading later would win that tie and shift
+   every inactive line by 1em, so pin it at higher specificity. */
+#liquid-lyrics-overlay .FmKaba_lyricMainLineDim {
+  margin: 0;
 }
 
 #liquid-lyrics-overlay .FmKaba_bgWrapper:not(.FmKaba_bgWrapperActive) {
