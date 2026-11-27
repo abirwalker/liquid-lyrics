@@ -533,13 +533,55 @@
   height: calc(13px * var(--ll-fullscreen-scale, 1));
 }
 
-.ll-fullscreen-controls .ll-fullscreen-secondary[aria-pressed="true"] {
-  --ll-glow: 1;
-  color: #ffffff;
+/* Shuffle and repeat draw their glass on ::before. A button's own backdrop-filter can only switch
+   on or off, while a separate layer can fade and grow in when the mode turns on. */
+.ll-fullscreen-controls .ll-fullscreen-secondary { isolation: isolate; }
+.ll-fullscreen-controls .ll-fullscreen-secondary,
+.ll-fullscreen-controls .ll-fullscreen-secondary:is(:hover, :active) {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+.ll-fullscreen-controls .ll-fullscreen-secondary::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
   background: var(--ll-glass-bg);
   backdrop-filter: var(--ll-glass-filter);
   -webkit-backdrop-filter: var(--ll-glass-filter);
   box-shadow: var(--ll-glass-shadow);
+  opacity: 0;
+  transform: scale(0.7);
+  transition: opacity 180ms ease, transform 460ms var(--ll-glass-spring);
+}
+.ll-fullscreen-controls .ll-fullscreen-secondary:is(:hover, :active, [aria-pressed="true"])::before {
+  opacity: 1;
+  transform: none;
+}
+.ll-fullscreen-controls .ll-fullscreen-secondary[aria-pressed="true"] {
+  --ll-glow: 1;
+  color: #ffffff;
+}
+.ll-fullscreen-repeat > span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  transition: opacity 180ms cubic-bezier(0.2, 0, 0, 1), transform 360ms var(--ll-glass-spring);
+}
+.ll-fullscreen-repeat .ll-repeat-one,
+.ll-fullscreen-repeat[data-mode="one"] .ll-repeat-all {
+  opacity: 0;
+  transform: scale(0.85);
+}
+.ll-fullscreen-repeat[data-mode="one"] .ll-repeat-one {
+  opacity: 1;
+  transform: none;
 }
 
 .ll-fullscreen-exit {
@@ -713,7 +755,9 @@
 @media (prefers-reduced-motion: reduce) {
   .ll-fullscreen-exit:is(:hover, :active),
   .ll-fullscreen-transport button:active,
-  .ll-track-actions > button:active { transform: none; }
+  .ll-track-actions > button:active,
+  .ll-fullscreen-controls .ll-fullscreen-secondary::before,
+  .ll-fullscreen-controls .ll-fullscreen-repeat > span { transform: none !important; }
 }
 /* Windows "Transparency effects: off": solid surfaces instead of see-through glass. */
 @media (prefers-reduced-transparency: reduce) {
@@ -721,7 +765,7 @@
   .ll-fullscreen-top-right-capsule,
   .ll-fullscreen-transport button:is(:hover, :active),
   .ll-track-actions > button:is(:hover, :active),
-  .ll-fullscreen-controls .ll-fullscreen-secondary[aria-pressed="true"] {
+  .ll-fullscreen-controls .ll-fullscreen-secondary::before {
     background: rgb(40 40 44 / 92%);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
