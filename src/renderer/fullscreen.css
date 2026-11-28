@@ -3,6 +3,9 @@
   inherits: false;
   initial-value: 0%;
 }
+/* Registered so hover and press can fade the glass highlight instead of snapping it. */
+@property --ll-glow { syntax: '<number>'; inherits: false; initial-value: 0; }
+@property --ll-touch { syntax: '<number>'; inherits: false; initial-value: 0; }
 
 #liquid-lyrics-overlay.ll-fullscreen {
   position: fixed;
@@ -11,14 +14,73 @@
   height: 100%;
   z-index: 10000;
   border-radius: 0;
-  --ll-glass-hover-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.12) 100%);
-  --ll-glass-hover-filter: blur(calc(22px * var(--ll-fullscreen-scale, 1))) saturate(200%);
-  --ll-glass-hover-shadow: inset 0 calc(1.2px * var(--ll-fullscreen-scale, 1)) 0 rgba(255, 255, 255, 0.5),
-                           0 calc(6px * var(--ll-fullscreen-scale, 1)) calc(18px * var(--ll-fullscreen-scale, 1)) rgba(0, 0, 0, 0.22);
+  /* About 4% overshoot: enough to feel physical without a visible bounce. */
+  --ll-glass-spring: linear(0, 0.5 10%, 0.88 22%, 1.03 34%, 1.04 42%, 1.01 58%, 1);
 }
+
+/* LiveGlass (live-glass.ts) sets --ll-lens, --ll-light-angle, --ll-light, --ll-px and --ll-py on each
+   surface, so the material is declared per element rather than inherited from the overlay.
+   Low blur leaves the backdrop readable through the glass, so the lens edge has something to bend;
+   the lens runs after the blur so the bend stays crisp instead of being smeared by it. */
+.ll-fullscreen-exit,
+.ll-fullscreen-top-right-capsule,
+.ll-fullscreen-transport button,
+.ll-track-actions > button,
+.ll-track-menu {
+  --ll-glass-filter: saturate(140%) blur(calc(20px * var(--ll-fullscreen-scale, 1))) brightness(1.05) var(--ll-lens, );
+  --ll-glass-bg: radial-gradient(circle at var(--ll-px, 50%) var(--ll-py, 0%), rgb(255 255 255 / calc(var(--ll-glow) * 7% + var(--ll-touch) * 14%)), transparent 65%),
+                 linear-gradient(180deg, rgb(255 255 255 / 25%), rgb(255 255 255 / 11%));
+  /* Shadow falls away from the pointer light (straight down when the pointer is elsewhere).
+     Three layers: a tight contact shadow, a soft key shadow that lengthens as the glass swells
+     on press, and a wide ambient one. Glass passes light, so all three stay faint. */
+  --ll-shadow-x: calc(-1 * sin(var(--ll-light-angle, 0deg)));
+  --ll-shadow-y: cos(var(--ll-light-angle, 0deg));
+  --ll-shadow-lift: calc(1 + var(--ll-touch) * 0.6);
+  --ll-glass-shadow:
+    calc(var(--ll-shadow-x) * 0.5px * var(--ll-fullscreen-scale, 1)) calc(var(--ll-shadow-y) * 1px * var(--ll-fullscreen-scale, 1)) calc(2px * var(--ll-fullscreen-scale, 1)) rgb(0 0 0 / 14%),
+    calc(var(--ll-shadow-x) * 3px * var(--ll-fullscreen-scale, 1) * var(--ll-shadow-lift)) calc(var(--ll-shadow-y) * 5px * var(--ll-fullscreen-scale, 1) * var(--ll-shadow-lift)) calc(14px * var(--ll-fullscreen-scale, 1) * var(--ll-shadow-lift)) rgb(0 0 0 / 12%),
+    0 calc(10px * var(--ll-fullscreen-scale, 1)) calc(32px * var(--ll-fullscreen-scale, 1)) calc(-6px * var(--ll-fullscreen-scale, 1)) rgb(0 0 0 / 14%),
+    inset 0 calc(-1px * var(--ll-fullscreen-scale, 1)) calc(2px * var(--ll-fullscreen-scale, 1)) rgb(0 0 0 / 10%);
+}
+/* Rim light: brightest on the side facing the pointer, with a weaker catch on the far side,
+   which is how a curved glass edge reflects a single light. */
+.ll-fullscreen-exit::after,
+.ll-fullscreen-top-right-capsule::after,
+.ll-fullscreen-transport button::after,
+.ll-track-actions > button::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: calc(1px * var(--ll-fullscreen-scale, 1));
+  pointer-events: none;
+  background: conic-gradient(from var(--ll-light-angle, 0deg),
+    rgb(255 255 255 / calc(18% + var(--ll-light, 0.3) * 32%)) 0deg,
+    rgb(255 255 255 / 10%) 60deg,
+    rgb(255 255 255 / 5%) 130deg,
+    rgb(255 255 255 / calc(6% + var(--ll-light, 0.3) * 10%)) 180deg,
+    rgb(255 255 255 / 5%) 230deg,
+    rgb(255 255 255 / 10%) 300deg,
+    rgb(255 255 255 / calc(18% + var(--ll-light, 0.3) * 32%)) 360deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  /* Added to the glass rather than painted over it, so the rim glows like light on an edge. */
+  mix-blend-mode: plus-lighter;
+  transition: opacity 180ms ease;
+}
+.ll-fullscreen-transport button::after,
+.ll-track-actions > button::after { opacity: 0; }
+.ll-fullscreen-transport button:is(:hover, :active)::after,
+.ll-track-actions > button:is(:hover, :active)::after,
+.ll-fullscreen-controls .ll-fullscreen-secondary[aria-pressed="true"]::after { opacity: 1; }
 .ll-fullscreen .ll-layout { inset-block: 0; }
 .ll-fullscreen .ll-track-panel { position: relative; animation: none; }
-.ll-fullscreen .ll-track-title { padding-inline-end: calc(52px * var(--ll-fullscreen-scale, 1)); }
+/* The like and more buttons (52px wide) are taller than one title line, so they reach into the
+   artist line too; both lines keep clear of them, with an 8px gap. */
+.ll-fullscreen .ll-track-title,
+.ll-fullscreen .ll-track-artist { padding-inline-end: calc(60px * var(--ll-fullscreen-scale, 1)); }
 .ll-track-actions {
   position: absolute;
   right: 0;
@@ -39,7 +101,7 @@
   color: rgb(255 255 255 / 80%);
   background: transparent;
   cursor: pointer;
-  transition: background 140ms ease, color 120ms ease, box-shadow 140ms ease;
+  transition: --ll-glow 220ms ease, --ll-touch 420ms ease, transform 520ms var(--ll-glass-spring), color 120ms ease, box-shadow 240ms ease;
 }
 .ll-track-actions > button::before {
   content: '';
@@ -54,15 +116,19 @@
   100% { transform: scale(1); }
 }
 .ll-track-actions > button:hover {
-  background: var(--ll-glass-hover-bg);
-  backdrop-filter: var(--ll-glass-hover-filter);
-  -webkit-backdrop-filter: var(--ll-glass-hover-filter);
-  box-shadow: var(--ll-glass-hover-shadow);
+  --ll-glow: 1;
+  background: var(--ll-glass-bg);
+  backdrop-filter: var(--ll-glass-filter);
+  -webkit-backdrop-filter: var(--ll-glass-filter);
+  box-shadow: var(--ll-glass-shadow);
   color: white;
 }
+/* Pressed glass swells slightly and brightens under the pointer, then settles. */
 .ll-track-actions > button:active {
-  background: rgba(255, 255, 255, 0.22);
-  transform: none;
+  --ll-touch: 1;
+  background: var(--ll-glass-bg);
+  transform: scale(1.04);
+  transition: --ll-touch 90ms ease, transform 160ms cubic-bezier(0.2, 0, 0, 1), color 120ms ease, box-shadow 240ms ease;
 }
 .ll-track-actions > button svg {
   width: 65%;
@@ -148,20 +214,25 @@
 .ll-track-like[aria-pressed="true"] .ll-heart-fill { opacity: 1; }
 .ll-track-menu {
   position: absolute;
-  bottom: calc(100% + 8px);
-  right: calc(12px * var(--ll-fullscreen-scale, 1));
-  transform: translateX(calc(50% + var(--ll-menu-shift, 0px)));
+  left: var(--ll-menu-x, 0px);
+  bottom: calc(var(--ll-menu-y, 0px) + 8px);
+  transform: translateX(calc(-50% + var(--ll-menu-shift, 0px)));
   min-width: 210px;
   width: max-content;
   max-width: min(320px, 80vw);
   box-sizing: border-box;
   padding: 6px;
-  border: 1px solid rgb(255 255 255 / 22%);
+  border: 0;
   border-radius: 14px;
-  background: rgb(28 32 38 / 52%);
-  backdrop-filter: blur(32px) saturate(165%);
-  -webkit-backdrop-filter: blur(32px) saturate(165%);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 14%), 0 16px 36px #0005;
+  /* Menus carry text, so their glass is darker and more frosted than the controls'. Chrome's backdrop
+     blur fades toward the box edges and lets the unblurred art show through faintly; on a box this
+     short that is most of it, so the tint stays dense enough to hide hard edges such as the cover's. */
+  --ll-glass-filter: saturate(140%) blur(28px) brightness(0.9) var(--ll-lens, );
+  background: linear-gradient(180deg, rgb(255 255 255 / 9%), rgb(255 255 255 / 3%)), rgb(24 24 28 / 72%);
+  backdrop-filter: var(--ll-glass-filter);
+  -webkit-backdrop-filter: var(--ll-glass-filter);
+  /* A still hairline instead of the pointer-lit rim: a moving highlight around text reads as noise. */
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%), var(--ll-glass-shadow), 0 16px 36px rgb(0 0 0 / 28%);
   animation: ll-track-menu-open 180ms cubic-bezier(0.2, 0, 0, 1);
 }
 @keyframes ll-track-menu-open {
@@ -314,7 +385,8 @@
 .ll-track-menu button:first-child,
 .ll-track-menu button:last-child { margin-block: 1px; }
 @media (max-width: 679px) {
-  .ll-fullscreen .ll-track-title { padding-inline-end: 0; }
+  .ll-fullscreen .ll-track-title,
+  .ll-fullscreen .ll-track-artist { padding-inline-end: 0; }
   .ll-track-actions { position: relative; top: auto; justify-content: flex-end; margin-top: 8px; }
 }
 .ll-fullscreen .ll-track-cover:empty { background: #ffffff08; }
@@ -397,21 +469,23 @@
   padding: 0;
   border-radius: 50%;
   color: rgba(255, 255, 255, 0.88);
-  transition: transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1), background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  transition: --ll-glow 220ms ease, --ll-touch 420ms ease, transform 520ms var(--ll-glass-spring), color 140ms ease, box-shadow 240ms ease;
 }
 
 .ll-fullscreen-transport button:hover {
-  background: var(--ll-glass-hover-bg);
-  backdrop-filter: var(--ll-glass-hover-filter);
-  -webkit-backdrop-filter: var(--ll-glass-hover-filter);
-  box-shadow: var(--ll-glass-hover-shadow);
+  --ll-glow: 1;
+  background: var(--ll-glass-bg);
+  backdrop-filter: var(--ll-glass-filter);
+  -webkit-backdrop-filter: var(--ll-glass-filter);
+  box-shadow: var(--ll-glass-shadow);
   color: #ffffff;
 }
 
 .ll-fullscreen-transport button:active {
-  transform: scale(0.92);
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.05) 100%);
-  transition-duration: 70ms;
+  --ll-touch: 1;
+  background: var(--ll-glass-bg);
+  transform: scale(1.04);
+  transition: --ll-touch 90ms ease, transform 160ms cubic-bezier(0.2, 0, 0, 1), color 140ms ease, box-shadow 240ms ease;
 }
 
 .ll-fullscreen-controls button:focus-visible,
@@ -449,6 +523,7 @@
 
 .ll-fullscreen-controls .ll-fullscreen-prev,
 .ll-fullscreen-controls .ll-fullscreen-next {
+  position: relative;
   width: calc(40px * var(--ll-fullscreen-scale, 1));
   height: calc(40px * var(--ll-fullscreen-scale, 1));
   color: rgba(255, 255, 255, 0.9);
@@ -471,24 +546,55 @@
   height: calc(13px * var(--ll-fullscreen-scale, 1));
 }
 
-.ll-fullscreen-controls .ll-fullscreen-secondary[aria-pressed="true"] {
-  color: #ffffff;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.05) 100%);
-  border: calc(0.5px * var(--ll-fullscreen-scale, 1)) solid rgba(255, 255, 255, 0.18);
-  backdrop-filter: blur(calc(14px * var(--ll-fullscreen-scale, 1))) saturate(135%);
-  -webkit-backdrop-filter: blur(calc(14px * var(--ll-fullscreen-scale, 1))) saturate(135%);
-  box-shadow: inset 0 calc(0.5px * var(--ll-fullscreen-scale, 1)) 0 rgba(255, 255, 255, 0.22),
-              0 calc(1px * var(--ll-fullscreen-scale, 1)) calc(4px * var(--ll-fullscreen-scale, 1)) rgba(0, 0, 0, 0.1);
-  border-radius: 50%;
+/* Shuffle and repeat draw their glass on ::before. A button's own backdrop-filter can only switch
+   on or off, while a separate layer can fade and grow in when the mode turns on. */
+.ll-fullscreen-controls .ll-fullscreen-secondary { isolation: isolate; }
+.ll-fullscreen-controls .ll-fullscreen-secondary,
+.ll-fullscreen-controls .ll-fullscreen-secondary:is(:hover, :active) {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
 }
-.ll-fullscreen-controls .ll-fullscreen-secondary[aria-pressed="true"]:hover,
-.ll-fullscreen-controls .ll-fullscreen-secondary[aria-pressed="true"]:focus-visible {
+.ll-fullscreen-controls .ll-fullscreen-secondary::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--ll-glass-bg);
+  backdrop-filter: var(--ll-glass-filter);
+  -webkit-backdrop-filter: var(--ll-glass-filter);
+  box-shadow: var(--ll-glass-shadow);
+  opacity: 0;
+  transform: scale(0.7);
+  transition: opacity 180ms ease, transform 460ms var(--ll-glass-spring);
+}
+.ll-fullscreen-controls .ll-fullscreen-secondary:is(:hover, :active, [aria-pressed="true"])::before {
+  opacity: 1;
+  transform: none;
+}
+.ll-fullscreen-controls .ll-fullscreen-secondary[aria-pressed="true"] {
+  --ll-glow: 1;
   color: #ffffff;
-  background: var(--ll-glass-hover-bg);
-  backdrop-filter: var(--ll-glass-hover-filter);
-  -webkit-backdrop-filter: var(--ll-glass-hover-filter);
-  border-color: rgba(255, 255, 255, 0.35);
-  box-shadow: var(--ll-glass-hover-shadow);
+}
+.ll-fullscreen-repeat > span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  transition: opacity 180ms cubic-bezier(0.2, 0, 0, 1), transform 360ms var(--ll-glass-spring);
+}
+.ll-fullscreen-repeat .ll-repeat-one,
+.ll-fullscreen-repeat[data-mode="one"] .ll-repeat-all {
+  opacity: 0;
+  transform: scale(0.85);
+}
+.ll-fullscreen-repeat[data-mode="one"] .ll-repeat-one {
+  opacity: 1;
+  transform: none;
 }
 
 .ll-fullscreen-exit {
@@ -503,29 +609,25 @@
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  border: calc(0.5px * var(--ll-fullscreen-scale, 1)) solid rgba(255, 255, 255, 0.3);
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.08) 55%, rgba(255, 255, 255, 0.16) 100%);
-  backdrop-filter: blur(calc(30px * var(--ll-fullscreen-scale, 1))) saturate(200%) brightness(1.06);
-  -webkit-backdrop-filter: blur(calc(30px * var(--ll-fullscreen-scale, 1))) saturate(200%) brightness(1.06);
-  box-shadow: inset 0 calc(1.25px * var(--ll-fullscreen-scale, 1)) calc(0.75px * var(--ll-fullscreen-scale, 1)) rgba(255, 255, 255, 0.5),
-              inset 0 calc(-1px * var(--ll-fullscreen-scale, 1)) calc(0.5px * var(--ll-fullscreen-scale, 1)) rgba(0, 0, 0, 0.14),
-              0 calc(6px * var(--ll-fullscreen-scale, 1)) calc(20px * var(--ll-fullscreen-scale, 1)) rgba(0, 0, 0, 0.22);
+  border: 0;
+  background: var(--ll-glass-bg);
+  backdrop-filter: var(--ll-glass-filter);
+  -webkit-backdrop-filter: var(--ll-glass-filter);
+  box-shadow: var(--ll-glass-shadow);
   color: #ffffffe6;
   cursor: pointer;
-  transition: background 180ms ease, border-color 180ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 200ms ease;
+  transition: --ll-glow 220ms ease, --ll-touch 420ms ease, transform 520ms var(--ll-glass-spring), box-shadow 240ms ease;
 }
+/* Exit is the one control people hunt for, so its hover reads stronger than the rest. */
 .ll-fullscreen-exit:hover {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.38) 0%, rgba(255, 255, 255, 0.16) 55%, rgba(255, 255, 255, 0.28) 100%);
-  border-color: rgba(255, 255, 255, 0.55);
-  transform: scale(1.14);
-  box-shadow: inset 0 calc(1.8px * var(--ll-fullscreen-scale, 1)) calc(0.9px * var(--ll-fullscreen-scale, 1)) rgba(255, 255, 255, 0.75),
-              inset 0 calc(-1px * var(--ll-fullscreen-scale, 1)) calc(0.5px * var(--ll-fullscreen-scale, 1)) rgba(0, 0, 0, 0.16),
-              0 calc(10px * var(--ll-fullscreen-scale, 1)) calc(28px * var(--ll-fullscreen-scale, 1)) rgba(0, 0, 0, 0.35);
+  --ll-glow: 2;
+  --ll-glass-filter: saturate(150%) blur(calc(20px * var(--ll-fullscreen-scale, 1))) brightness(1.14) var(--ll-lens, );
+  transform: scale(1.16);
 }
 .ll-fullscreen-exit:active {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.08) 100%);
-  transform: scale(0.96);
-  transition-duration: 80ms;
+  --ll-touch: 1;
+  transform: scale(1.1);
+  transition: --ll-touch 90ms ease, transform 160ms cubic-bezier(0.2, 0, 0, 1), box-shadow 240ms ease;
 }
 .ll-fullscreen-exit svg { width: calc(11px * var(--ll-fullscreen-scale, 1)); height: calc(11px * var(--ll-fullscreen-scale, 1)); }
 
@@ -542,35 +644,24 @@
   box-sizing: border-box;
   padding: calc(2px * var(--ll-fullscreen-scale, 1)) calc(8px * var(--ll-fullscreen-scale, 1));
   border-radius: calc(14px * var(--ll-fullscreen-scale, 1));
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.2) 0%, rgba(255, 255, 255, 0.07) 50%, rgba(255, 255, 255, 0.14) 100%);
-  border: calc(0.5px * var(--ll-fullscreen-scale, 1)) solid rgba(255, 255, 255, 0.26);
-  backdrop-filter: blur(calc(30px * var(--ll-fullscreen-scale, 1))) saturate(200%) brightness(1.06);
-  -webkit-backdrop-filter: blur(calc(30px * var(--ll-fullscreen-scale, 1))) saturate(200%) brightness(1.06);
-  box-shadow: inset 0 calc(1.2px * var(--ll-fullscreen-scale, 1)) calc(0.6px * var(--ll-fullscreen-scale, 1)) rgba(255, 255, 255, 0.42),
-              inset 0 calc(-1px * var(--ll-fullscreen-scale, 1)) calc(0.5px * var(--ll-fullscreen-scale, 1)) rgba(0, 0, 0, 0.12),
-              0 calc(6px * var(--ll-fullscreen-scale, 1)) calc(20px * var(--ll-fullscreen-scale, 1)) rgba(0, 0, 0, 0.2);
+  border: 0;
+  background: var(--ll-glass-bg);
+  backdrop-filter: var(--ll-glass-filter);
+  -webkit-backdrop-filter: var(--ll-glass-filter);
+  box-shadow: var(--ll-glass-shadow);
   color: rgba(255, 255, 255, 0.88);
-  transition: height 180ms cubic-bezier(0.2, 0, 0, 1), border-radius 180ms cubic-bezier(0.2, 0, 0, 1), background 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+  transition: --ll-glow 220ms ease, --ll-touch 420ms ease, height 380ms var(--ll-glass-spring), border-radius 380ms var(--ll-glass-spring), box-shadow 240ms ease;
 }
 
-.ll-fullscreen-volume:hover {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.12) 50%, rgba(255, 255, 255, 0.2) 100%);
-  border-color: rgba(255, 255, 255, 0.42);
-  box-shadow: inset 0 calc(1.4px * var(--ll-fullscreen-scale, 1)) calc(0.7px * var(--ll-fullscreen-scale, 1)) rgba(255, 255, 255, 0.55),
-              inset 0 calc(-1px * var(--ll-fullscreen-scale, 1)) calc(0.5px * var(--ll-fullscreen-scale, 1)) rgba(0, 0, 0, 0.14),
-              0 calc(8px * var(--ll-fullscreen-scale, 1)) calc(24px * var(--ll-fullscreen-scale, 1)) rgba(0, 0, 0, 0.24);
-}
+.ll-fullscreen-volume:hover { --ll-glow: 1; }
 
 .ll-fullscreen-volume.ll-volume-active,
 .ll-fullscreen-volume:has(input:active),
 .ll-fullscreen-volume:has(input:focus-visible) {
+  --ll-glow: 1;
+  --ll-touch: 0.4;
   height: calc(36px * var(--ll-fullscreen-scale, 1));
   border-radius: calc(18px * var(--ll-fullscreen-scale, 1));
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0.16) 50%, rgba(255, 255, 255, 0.24) 100%);
-  border-color: rgba(255, 255, 255, 0.5);
-  box-shadow: inset 0 calc(1.5px * var(--ll-fullscreen-scale, 1)) calc(0.8px * var(--ll-fullscreen-scale, 1)) rgba(255, 255, 255, 0.6),
-              inset 0 calc(-1px * var(--ll-fullscreen-scale, 1)) calc(0.5px * var(--ll-fullscreen-scale, 1)) rgba(0, 0, 0, 0.16),
-              0 calc(10px * var(--ll-fullscreen-scale, 1)) calc(28px * var(--ll-fullscreen-scale, 1)) rgba(0, 0, 0, 0.28);
 }
 
 .ll-fullscreen-mute-btn {
@@ -674,6 +765,34 @@
   display: none;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .ll-fullscreen-exit:is(:hover, :active),
+  .ll-fullscreen-transport button:active,
+  .ll-track-actions > button:active,
+  .ll-fullscreen-controls .ll-fullscreen-secondary::before,
+  .ll-fullscreen-controls .ll-fullscreen-repeat > span { transform: none !important; }
+}
+/* Windows "Transparency effects: off": solid surfaces instead of see-through glass. */
+@media (prefers-reduced-transparency: reduce) {
+  .ll-fullscreen-exit,
+  .ll-fullscreen-top-right-capsule,
+  .ll-fullscreen-transport button:is(:hover, :active),
+  .ll-track-actions > button:is(:hover, :active),
+  .ll-fullscreen-controls .ll-fullscreen-secondary::before,
+  .ll-track-menu {
+    background: rgb(40 40 44 / 92%);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+@media (prefers-contrast: more) {
+  .ll-fullscreen-exit::after,
+  .ll-fullscreen-top-right-capsule::after,
+  .ll-fullscreen-transport button::after,
+  .ll-track-actions > button::after { background: rgb(255 255 255 / 75%); }
+  .ll-track-menu { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 75%), 0 16px 36px rgb(0 0 0 / 28%); }
+}
+
 @media (max-width: 680px) {
   .ll-fullscreen.ll-with-track .ll-layout {
     inset-inline: 16px;
@@ -690,7 +809,7 @@
   .ll-fullscreen-transport { justify-content: space-between; }
   .ll-fullscreen-transport .ll-fullscreen-play { margin: 0; }
   .ll-fullscreen-transport .ll-fullscreen-shuffle,
-  .ll-fullscreen-transport .ll-fullscreen-repeat { position: static; }
+  .ll-fullscreen-transport .ll-fullscreen-repeat { position: relative; inset: auto; }
   .ll-fullscreen-controls .ll-fullscreen-play { width: 24px; height: 32px; }
   .ll-fullscreen-controls .ll-fullscreen-play svg {
     width: 16px;

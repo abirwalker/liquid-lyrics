@@ -12,7 +12,9 @@ export class TrackActions {
   readonly element = document.createElement('div');
   private like = document.createElement('button');
   private more = document.createElement('button');
-  private menu = document.createElement('div');
+  // Mounted by the caller outside .ll-track-actions: inside that absolutely positioned box the
+  // menu's backdrop-filter could not see the artwork behind it, so text sat on unblurred art.
+  readonly menu = document.createElement('div');
   readonly feedback = document.createElement('div');
   private feedbackTimer: ReturnType<typeof setTimeout> | undefined;
   private fxTimer: ReturnType<typeof setTimeout> | undefined;
@@ -95,8 +97,8 @@ export class TrackActions {
     this.feedback.setAttribute('aria-live', 'polite');
     this.feedback.setAttribute('aria-atomic', 'true');
     this.feedback.hidden = true;
-    this.element.append(this.like, this.more, this.menu);
-    this.element.addEventListener('keydown', event => {
+    this.element.append(this.like, this.more);
+    const onKeyDown = (event: KeyboardEvent) => {
       if (this.menu.hidden) return;
       if (event.key === 'Escape' || event.key === 'Tab') {
         if (event.key === 'Escape') {
@@ -116,10 +118,14 @@ export class TrackActions {
       else return;
       event.preventDefault();
       items[next]?.focus();
-    });
+    };
+    this.element.addEventListener('keydown', onKeyDown);
+    this.menu.addEventListener('keydown', onKeyDown);
     document.addEventListener('pointerdown', event => {
-      if (!this.menu.hidden && event.target instanceof Node && !this.element.contains(event.target)) this.close(false);
+      if (!this.menu.hidden && event.target instanceof Node && !this.element.contains(event.target) && !this.menu.contains(event.target)) this.close(false);
     }, { signal: this.events.signal });
+    // The menu is placed from the button's position when it opens, so a layout change would strand it.
+    addEventListener('resize', () => this.close(false), { signal: this.events.signal });
     this.update();
   }
 
@@ -167,6 +173,7 @@ export class TrackActions {
     clearTimeout(this.fxTimer);
     this.pendingHeart = undefined;
     this.feedback.remove();
+    this.menu.remove();
     this.element.remove();
   }
 
@@ -252,6 +259,10 @@ export class TrackActions {
         .catch(() => this.showFeedback('Could not copy song link', request, false));
     }, true);
     this.menu.hidden = false;
+    const anchor = this.more.getBoundingClientRect();
+    const host = this.menu.offsetParent?.getBoundingClientRect() ?? new DOMRect(0, 0, innerWidth, innerHeight);
+    this.menu.style.setProperty('--ll-menu-x', `${anchor.left + anchor.width / 2 - host.left}px`);
+    this.menu.style.setProperty('--ll-menu-y', `${host.bottom - anchor.top}px`);
     this.menu.style.setProperty('--ll-menu-shift', '0px');
     const bounds = this.menu.getBoundingClientRect();
     const shift = Math.max(8 - bounds.left, Math.min(0, innerWidth - 8 - bounds.right));

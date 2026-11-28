@@ -103,7 +103,7 @@ export async function runSharedLyricsStateChecks() {
   const flakyStates: LyricsState[] = [];
   flaky.subscribe(state => flakyStates.push(state));
   await flaky.onTrackChange(first);
-  check(flaky.getState().status === 'error', 'An outage first shows the no-lyrics state');
+  check(flaky.getState().status === 'unreachable', 'An outage first shows the unreachable state');
   await wait(60);
   check(flaky.getState().status === 'ready' && songsTried.join() === 'First,First,First',
     'An outage retries the same track until a server answers');

@@ -82,7 +82,7 @@ type LoadOptions = { force?: boolean; skipCache?: boolean; probeAll?: boolean; a
 export interface LyricsState {
   readonly item: unknown;
   readonly query: LyricsQuery | null;
-  readonly status: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
+  readonly status: 'idle' | 'loading' | 'ready' | 'unavailable' | 'unreachable' | 'error';
   readonly result: LyricsResult | null;
   readonly error: string | null;
 }
@@ -228,7 +228,7 @@ export function createLyricsController(
         } else {
           logger.error(`[Liquid Lyrics] Error fetching lyrics for "${query.song}":`, error?.message ?? error);
         }
-        publish({ item, query, status: 'error', result: null,
+        publish({ item, query, status: error instanceof ProviderUnavailable ? 'unreachable' : 'error', result: null,
           error: error instanceof Error ? error.message : String(error) });
         callbacks.onLyricsLoaded?.(null, query);
       }

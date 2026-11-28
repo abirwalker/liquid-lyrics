@@ -313,6 +313,9 @@ async function main() {
         if (state.result.songwriters) lyricsView.setSongwriters(state.result.songwriters);
       } else lyricsView.setLyrics(state.result);
       displayedResult = state.result;
+    } else if (state.status === 'unreachable') {
+      lyricsView.setUnreachable();
+      displayedResult = null;
     } else if (state.status !== 'idle' || state.item !== null || trackChanged) {
       lyricsView.setLyrics(null);
       displayedResult = null;

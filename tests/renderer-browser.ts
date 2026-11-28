@@ -171,6 +171,22 @@ function pausedBackingFixture(): LyricsResult {
       segments: [{ text: 'Next line', startMs: 166552, endMs: 168302, role: null }] },
   ] };
 }
+// AMLL emphasizes words held 1 s or longer with 2-7 letters ("Sugar,", "forever").
+function emphasisFixture(): LyricsResult {
+  const line = (startMs: number, words: Array<[string, number]>) => {
+    let at = startMs;
+    const segments = words.map(([text, ms]) => ({ text, startMs: at, endMs: (at += ms), role: null }));
+    return { text: words.map(([text]) => text).join(''), timing: 'word' as const, startMs, endMs: at, agent: null, segments };
+  };
+  return { source: 'amll', instrumental: false, lines: [
+    line(0, [['Sugar, ', 1400], ["don't ", 300], ['you ', 300], ['be ', 300], ['running ', 300], ['away ', 300],
+      ['for ', 300], ['long, ', 300], ['please', 300]]),
+    line(4000, [['Take ', 500], ['off ', 500], ['your ', 500], ['shoes ', 500], ['and ', 500], ['stay', 500]]),
+    line(8000, [['Is ', 300], ['that ', 300], ['forever ', 1400], ['now', 1000]]),
+    line(12000, [['Last ', 1000], ['line ', 1000], ['here', 1000]]),
+    line(16000, [['Is ', 300], ['that ', 300], ['a ', 300], ['com', 300], ['pro', 300], ['mise?', 1400]]),
+  ] };
+}
 view.mount();
 view.setLyrics(fixture());
 
@@ -198,7 +214,7 @@ function measure() {
 
 Object.assign(window, { fixture: {
   view, fixture, spotifyInterludeFixture, backgroundFixture, overlappingTaggedBackingFixture, bracketFixture, sunflowerFixture, standaloneBackingFixture,
-  forwardBackingFixture, rockabyeShapeFixture, pausedBackingFixture,
+  forwardBackingFixture, rockabyeShapeFixture, pausedBackingFixture, emphasisFixture,
   measure, seeks, visibility,
   setProgress: (time: number) => { progress = time; autoAdvanceBase = time; autoAdvanceStart = performance.now(); },
   setAutoAdvance: (enabled: boolean) => {

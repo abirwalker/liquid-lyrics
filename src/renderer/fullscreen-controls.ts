@@ -1,4 +1,5 @@
 import './fullscreen.css';
+import { LiveGlass } from './live-glass';
 import { TrackActions } from './track-actions';
 
 const SYMBOLS = {
@@ -78,7 +79,6 @@ export class FullscreenControls {
   private seekPointerFocused = false;
   private seekHeld = false;
   private muted: boolean | null = null;
-  private repeatMode: number | null = null;
   private lastAudibleVolume = .5;
   private volumePointerId: number | null = null;
   private volumePointerX = 0;
@@ -88,6 +88,7 @@ export class FullscreenControls {
   private volumePointerFocused = false;
   private volumeCommitTimer: ReturnType<typeof setTimeout> | undefined;
   private volumeCollapseTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly glass: LiveGlass;
 
   constructor(exit: () => void) {
     this.element.className = 'll-fullscreen-controls';
@@ -122,6 +123,7 @@ export class FullscreenControls {
     this.repeat.hidden = !player?.toggleRepeat;
     this.shuffle.className = 'll-fullscreen-secondary ll-fullscreen-shuffle';
     this.repeat.className = 'll-fullscreen-secondary ll-fullscreen-repeat';
+    this.repeat.innerHTML = `<span class="ll-repeat-all">${makeIcon('repeat')}</span><span class="ll-repeat-one">${makeIcon('repeat1')}</span>`;
     transport.append(this.shuffle, previous, this.play, next, this.repeat);
 
     const timeline = document.createElement('div');
@@ -163,7 +165,7 @@ export class FullscreenControls {
     this.seek.addEventListener('blur', () => { this.dragging = false; });
 
     timeline.append(this.seek, this.elapsed, this.remaining);
-    this.element.append(timeline, transport, this.trackActions.element);
+    this.element.append(timeline, transport, this.trackActions.element, this.trackActions.menu);
 
     this.volume.className = 'll-fullscreen-volume ll-fullscreen-top-right-capsule';
     this.muteBtn = document.createElement('button');
@@ -250,7 +252,13 @@ export class FullscreenControls {
     });
     this.volume.append(this.muteBtn, this.volumeRange, speakerMax);
     this.volume.hidden = !player?.setVolume || !player?.getVolume;
-
+    this.glass = new LiveGlass([
+      this.exitButton,
+      this.volume,
+      ...transport.querySelectorAll('button'),
+      ...this.trackActions.element.querySelectorAll<HTMLButtonElement>(':scope > button'),
+      this.trackActions.menu,
+    ]);
   }
 
   dispose() {
@@ -262,6 +270,7 @@ export class FullscreenControls {
       this.volumeRange.releasePointerCapture(pointerId);
     }
     this.volume.classList.remove('ll-volume-active');
+    this.glass.dispose();
     this.trackActions.dispose();
   }
 
@@ -310,10 +319,7 @@ export class FullscreenControls {
     const repeat = player?.getRepeat?.() ?? 0;
     this.repeat.setAttribute('aria-pressed', String(repeat > 0));
     this.repeat.setAttribute('aria-label', repeat === 2 ? 'Repeat one' : 'Repeat');
-    if (repeat !== this.repeatMode) {
-      this.repeatMode = repeat;
-      this.repeat.innerHTML = makeIcon(repeat === 2 ? 'repeat1' : 'repeat');
-    }
+    this.repeat.dataset.mode = repeat === 2 ? 'one' : 'all';
     this.seek.max = String(Number.isFinite(duration) ? Math.max(0, duration) : 0);
     this.seek.disabled = !Number.isFinite(duration) || duration <= 0;
     if (this.pendingSeek !== null && (Math.abs(progress - this.pendingSeek) <= 750 ||

@@ -889,6 +889,84 @@ try {
   assert.equal(await artworkVisible(), false, 'missing cover restores lyrics-only layout');
   assert.equal(await evaluate("document.querySelectorAll('.ll-track-cover img').length"), 0, 'old cover removed');
   await evaluate("document.getElementById('artwork-sidebar').remove(); document.querySelector('[data-testid=cover-art-button]').remove()");
+
+  // AMLL 0.7 compatibility. Each check covers a bug that every other check passed with.
+  // Highlight masks are sized from AMLL's stored word widths; a wrong width lights only part of a word.
+  const maskWidths = () => evaluate(`(() => {
+    const rows = [];
+    for (const group of fixture.view.player.currentLyricGroups) {
+      const line = group.mainLine;
+      if (!line.built || !line.getElement().isConnected) continue;
+      for (const word of line.splittedWords) {
+        const el = word.mainElement;
+        if (!el?.isConnected) continue;
+        const padding = parseFloat(getComputedStyle(el).paddingLeft) || 0;
+        rows.push({ word: word.word.trim(), stored: Math.round(word.width), real: Math.round(el.clientWidth - padding * 2) });
+      }
+    }
+    return { font: getComputedStyle(document.querySelector('.ll-player')).fontSize, rows,
+      firstWordEmphasized: !!fixture.view.player.currentLyricGroups[0]?.mainLine.splittedWords[0]?.mainElement.classList.contains('FmKaba_emphasize') };
+  })()`);
+  const assertMaskWidths = (report, label) => {
+    const wrong = report.rows.filter(row => Math.abs(row.stored - row.real) > 1);
+    assert.ok(report.rows.length > 0 && wrong.length === 0,
+      `${label}: every highlight slice matches its word (${report.font}); wrong: ${JSON.stringify(wrong.slice(0, 4))}`);
+  };
+  await evaluate('fixture.setAutoAdvance(false); fixture.setPlaying(false); fixture.view.setLyrics(fixture.emphasisFixture()); fixture.setProgress(500)');
+  await wait(700);
+  const emphasisMasks = await maskWidths();
+  assert.ok(emphasisMasks.firstWordEmphasized, 'emphasis fixture starts a line with an emphasized word');
+  assertMaskWidths(emphasisMasks, 'line starting with an emphasized word');
+  const longWordEmphasis = await evaluate(`fixture.view.player.currentLyricGroups[4].mainLine.splittedWords
+    .filter(word => word.mainElement.classList.contains('FmKaba_emphasize')).map(word => word.word).join('')`);
+  assert.equal(longWordEmphasis, 'compromise?', 'a long word split into syllables keeps its emphasis when one syllable is held');
+  // The lyric font follows the container width, so a resize changes every word's width.
+  for (const width of [700, 1148]) {
+    await command('Emulation.setDeviceMetricsOverride', { width, height: 964, deviceScaleFactor: 1, mobile: false });
+    await wait(700);
+    const resized = await maskWidths();
+    assertMaskWidths(resized, `after resizing to ${width}px`);
+  }
+
+  // A later stylesheet with AMLL 0.6's line rule (an older copy left loaded) must not shift the dim copies.
+  await evaluate("document.body.append(Object.assign(document.createElement('style'), { id: 'stale-amll-06', textContent: '.FmKaba_lyricMainLine { margin: -1em; padding: 1em; }' }))");
+  await wait(300);
+  // Compare the layers, not words: words on the playing line float, and the dim clone does not.
+  const dimOffsets = await evaluate(`[...document.querySelectorAll('.ll-player .FmKaba_lyricMainLineDim')].map(dim => {
+    const main = [...dim.parentElement.children].find(el => el !== dim && el.classList.contains('FmKaba_lyricMainLine'));
+    if (!main) return null;
+    const a = main.getBoundingClientRect(), b = dim.getBoundingClientRect();
+    return [Math.round(b.left - a.left), Math.round(b.top - a.top)];
+  }).filter(Boolean)`);
+  await evaluate("document.getElementById('stale-amll-06').remove()");
+  assert.ok(dimOffsets.length > 0 && dimOffsets.every(([dx, dy]) => Math.abs(dx) <= 1 && Math.abs(dy) <= 1),
+    `dim copies stay on their lines under a stale stylesheet: ${JSON.stringify(dimOffsets)}`);
+
+  // Seeking away from a line mid-emphasis must not leave its word animations running on the inactive line.
+  await evaluate('fixture.setProgress(9100); fixture.setPlaying(true); fixture.setAutoAdvance(true)');
+  await wait(400);
+  const runningWordAnimations = () => evaluate(`fixture.view.player.currentLyricGroups.map((group, index) => ({ index, enabled: group.mainLine.isEnabled,
+    running: group.mainLine.splittedWords.flatMap(word => word.elementAnimations).filter(a => a.playState === 'running').length }))`);
+  const beforeSeek = await runningWordAnimations();
+  assert.ok(beforeSeek[2].enabled && beforeSeek[2].running > 0, `emphasized line is animating before the seek: ${JSON.stringify(beforeSeek)}`);
+  await evaluate('fixture.setProgress(4100)');
+  await wait(1600);
+  const afterSeek = await runningWordAnimations();
+  assert.ok(afterSeek.filter(line => !line.enabled).every(line => line.running === 0),
+    `inactive lines stop their word animations after a seek: ${JSON.stringify(afterSeek)}`);
+  const emphasisScale = await evaluate(`Math.max(1, ...fixture.view.player.currentLyricGroups[2].mainLine.splittedWords
+    .flatMap(word => word.subElements).map(el => { const m = getComputedStyle(el).transform; return m === 'none' ? 1 : new DOMMatrix(m).a; }))`);
+  assert.ok(emphasisScale < 1.005, `emphasized word is back at normal size on the inactive line (scale ${emphasisScale})`);
+  // A finished emphasis float ends raised, so leaving its line must sink those letters too.
+  await evaluate('fixture.setProgress(10950)');
+  await wait(300);
+  await evaluate('fixture.setProgress(12100)');
+  await wait(600);
+  const emphasisLift = await evaluate(`Math.max(0, ...fixture.view.player.currentLyricGroups[2].mainLine.splittedWords
+    .flatMap(word => word.subElements).map(el => { const m = getComputedStyle(el).transform; return m === 'none' ? 0 : Math.abs(new DOMMatrix(m).f); }))`);
+  assert.ok(emphasisLift < 0.5, `emphasized letters sink back on the inactive line (lift ${emphasisLift}px)`);
+  await evaluate('fixture.setAutoAdvance(false)');
+
   await command('Emulation.setDeviceMetricsOverride', { width: 1148, height: 964, deviceScaleFactor: 1, mobile: false });
   await evaluate('fixture.resize(800)');
   await evaluate(`fixture.view.setLyrics(fixture.fixture('word')); fixture.setProgress(12500); fixture.view.updateTrack({name:'Full-screen track',artists:[{name:'Fixture Artist'}],metadata:{image_url:artworkTestUrl}});
