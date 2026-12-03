@@ -42,8 +42,8 @@
     0 calc(10px * var(--ll-fullscreen-scale, 1)) calc(32px * var(--ll-fullscreen-scale, 1)) calc(-6px * var(--ll-fullscreen-scale, 1)) rgb(0 0 0 / 14%),
     inset 0 calc(-1px * var(--ll-fullscreen-scale, 1)) calc(2px * var(--ll-fullscreen-scale, 1)) rgb(0 0 0 / 10%);
 }
-/* Rim light: brightest on the side facing the pointer, with a weaker catch on the far side,
-   which is how a curved glass edge reflects a single light. */
+/* Specular edge highlight: a subtle 135deg glass bevel plus a radial catch centered at the pointer
+   so wide capsules and circular buttons both illuminate smoothly without angular seams. */
 .ll-fullscreen-exit::after,
 .ll-fullscreen-top-right-capsule::after,
 .ll-fullscreen-transport button::after,
@@ -52,21 +52,26 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  padding: calc(1px * var(--ll-fullscreen-scale, 1));
+  /* Snapping to integer px avoids Chromium's fractional content-box mask bug that shaves flat chords off circles. */
+  padding: max(1px, round(nearest, calc(1px * var(--ll-fullscreen-scale, 1)), 1px));
   pointer-events: none;
-  background: conic-gradient(from var(--ll-light-angle, 0deg),
-    rgb(255 255 255 / calc(18% + var(--ll-light, 0.3) * 32%)) 0deg,
-    rgb(255 255 255 / 10%) 60deg,
-    rgb(255 255 255 / 5%) 130deg,
-    rgb(255 255 255 / calc(6% + var(--ll-light, 0.3) * 10%)) 180deg,
-    rgb(255 255 255 / 5%) 230deg,
-    rgb(255 255 255 / 10%) 300deg,
-    rgb(255 255 255 / calc(18% + var(--ll-light, 0.3) * 32%)) 360deg);
+  background:
+    radial-gradient(
+      calc(84px * var(--ll-fullscreen-scale, 1)) circle at var(--ll-px, 50%) var(--ll-py, 0%),
+      rgb(255 255 255 / calc(var(--ll-light, 0) * 40%)) 0%,
+      rgb(255 255 255 / calc(var(--ll-light, 0) * 14%)) 45%,
+      transparent 100%
+    ),
+    linear-gradient(135deg,
+      rgb(255 255 255 / 30%) 0%,
+      rgb(255 255 255 / 8%) 42%,
+      rgb(255 255 255 / 6%) 58%,
+      rgb(255 255 255 / 20%) 100%);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
-  /* Added to the glass rather than painted over it, so the rim glows like light on an edge. */
+  /* Added to the glass rather than painted over it, so the highlight reads as light on an edge. */
   mix-blend-mode: plus-lighter;
   transition: opacity 180ms ease;
 }

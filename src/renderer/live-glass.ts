@@ -11,10 +11,13 @@ export class LiveGlass {
   private readonly svg = document.createElementNS(SVG_NS, 'svg');
   private readonly lenses = new Map<string, string>();
   private readonly resize = new ResizeObserver(entries => {
-    for (const { target } of entries) {
+    for (const entry of entries) {
+      const { target } = entry;
       if (!(target instanceof HTMLElement)) continue;
-      // offsetWidth ignores the hover and press transforms, so the map matches the layout box.
-      const { offsetWidth: w, offsetHeight: h } = target;
+      // borderBoxSize ignores hover/press transforms and preserves fractional pixels so ceil never clips an edge.
+      const box = entry.borderBoxSize?.[0];
+      const w = Math.ceil(box?.inlineSize || target.offsetWidth);
+      const h = Math.ceil(box?.blockSize || target.offsetHeight);
       if (!w || !h) continue;
       const radius = Math.min(parseFloat(getComputedStyle(target).borderTopLeftRadius) || 0, w / 2, h / 2);
       target.style.setProperty('--ll-lens', this.lens(w, h, radius));
