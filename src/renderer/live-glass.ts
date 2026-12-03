@@ -72,22 +72,34 @@ export class LiveGlass {
 
   private paint = () => {
     this.frame = 0;
-    for (const surface of this.surfaces) {
-      if (!this.pointerInside) {
+    if (!this.pointerInside) {
+      for (const surface of this.surfaces) {
         surface.style.removeProperty('--ll-light-angle');
         surface.style.removeProperty('--ll-light');
-        continue;
       }
-      const box = surface.getBoundingClientRect();
-      if (!box.width || !box.height) continue;
+      return;
+    }
+    // All reads before any write: interleaving them forces a style and layout pass per surface.
+    const boxes = this.surfaces.map(surface => surface.getBoundingClientRect());
+    this.surfaces.forEach((surface, i) => {
+      const box = boxes[i];
+      if (!box.width || !box.height) return;
       const dx = this.pointerX - (box.left + box.width / 2);
       const dy = this.pointerY - (box.top + box.height / 2);
-      // conic-gradient's 0deg points up; atan2's points right.
+      const light = Math.max(0, 1 - Math.hypot(dx, dy) / LIGHT_REACH_PX);
+      // Out of reach the highlight is off, so switch it off once and leave the surface alone. Rewriting
+      // its variables on every move restarts its shadow transition and repaints it, which made slow
+      // CPUs drop frames. Its shadow keeps the last direction it had.
+      if (!light) {
+        if (surface.style.getPropertyValue('--ll-light') !== '0') surface.style.setProperty('--ll-light', '0');
+        return;
+      }
+      // CSS angles start at the top; atan2's start at the right.
       surface.style.setProperty('--ll-light-angle', `${(Math.atan2(dy, dx) * 180 / Math.PI + 90).toFixed(1)}deg`);
-      surface.style.setProperty('--ll-light', Math.max(0, 1 - Math.hypot(dx, dy) / LIGHT_REACH_PX).toFixed(3));
+      surface.style.setProperty('--ll-light', light.toFixed(3));
       surface.style.setProperty('--ll-px', `${(((this.pointerX - box.left) / box.width) * 100).toFixed(1)}%`);
       surface.style.setProperty('--ll-py', `${(((this.pointerY - box.top) / box.height) * 100).toFixed(1)}%`);
-    }
+    });
   };
 
   // Displacement map for a rounded rectangle: neutral in the middle, pulling samples inward near
