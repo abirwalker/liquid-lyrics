@@ -20,6 +20,7 @@ const KEY = Symbol.for('liquid-lyrics.instance');
 const registry = globalThis as typeof globalThis & { [KEY]?: Instance };
 // v1.3.2 and older create this element as soon as their script runs; newer builds use versioned ids.
 const LEGACY_STYLE_ID = 'liquid-lyrics-styles';
+const VERSIONED_STYLE_RE = /^liquid-lyrics-styles-(\d+\.\d+\.\d+)(-dev)?$/;
 
 export function compareVersions(a: string, b: string) {
   const parse = (version: string) => version.split('-')[0].split('.').map(Number);
@@ -76,6 +77,22 @@ function removeStyles(instance: Instance) {
   if (registry[KEY]?.cssId !== instance.cssId) document.getElementById(instance.cssId)?.remove();
 }
 
+function copyFromStyleId(id: string): Copy | null {
+  const match = VERSIONED_STYLE_RE.exec(id);
+  if (!match) return null;
+  return { version: match[1], origin: match[2] ? 'dev' : 'other', source: null };
+}
+
+// Published v1.3.3 injects its stylesheet after losing claimInstance; strip any losing
+// versioned stylesheet without touching an incoming higher-ranked build's styles.
+function removeLosingStyles(owner: Instance) {
+  for (const style of document.head.querySelectorAll<HTMLStyleElement>('style[id^="liquid-lyrics-styles-"]')) {
+    if (style.id === owner.cssId) continue;
+    const foreign = copyFromStyleId(style.id);
+    if (foreign && !outranks(foreign, owner)) style.remove();
+  }
+}
+
 export function claimInstance(instance: Instance): boolean {
   const current = registry[KEY];
   if (current && !outranks(instance, current)) {
@@ -94,6 +111,7 @@ export function claimInstance(instance: Instance): boolean {
     }
     instance.noticeCopy(describe(current));
   }
+  removeLosingStyles(instance);
   return true;
 }
 
@@ -104,11 +122,14 @@ export function releaseInstance(instance: Instance) {
 
 export const legacyCopyLoaded = () => document.getElementById(LEGACY_STYLE_ID) !== null;
 
-export function watchForLegacyCopy(onFound: () => void): () => void {
+export function watchForLegacyCopy(onFound: () => void, owner?: Instance): () => void {
   const observer = new MutationObserver(() => {
-    if (!legacyCopyLoaded()) return;
-    observer.disconnect();
-    onFound();
+    if (legacyCopyLoaded()) {
+      observer.disconnect();
+      onFound();
+      return;
+    }
+    if (owner && registry[KEY] === owner) removeLosingStyles(owner);
   });
   observer.observe(document.head, { childList: true });
   return () => observer.disconnect();

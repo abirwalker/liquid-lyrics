@@ -1419,6 +1419,21 @@ try {
   await until('appFixture.modals.length > 0', 100, 100);
   assert.ok((await evaluate('appFixture.modals.join()')).includes('spicetify config extensions LyricsApp.JS-'),
     'file copy with an uppercase extension is found');
+  // Published v1.3.3 leaks its versioned stylesheet after losing claimInstance; the running copy
+  // removes stale versioned styles without touching incoming newer or dev builds' styles.
+  await evaluate(`document.head.append(
+    Object.assign(document.createElement('style'), { id: 'liquid-lyrics-styles-1.3.3' }),
+    Object.assign(document.createElement('style'), { id: 'liquid-lyrics-styles-10.0.0' }),
+    Object.assign(document.createElement('style'), { id: 'liquid-lyrics-styles-9.9.9-dev' }),
+  )`);
+  await until("!document.getElementById('liquid-lyrics-styles-1.3.3')");
+  assert.equal(await evaluate("!!document.getElementById('liquid-lyrics-styles-1.3.3')"), false,
+    'running copy removes leaked older versioned stylesheet');
+  assert.equal(await evaluate("!!document.getElementById('liquid-lyrics-styles-10.0.0')"), true,
+    'running copy preserves an incoming newer versioned stylesheet');
+  assert.equal(await evaluate("!!document.getElementById('liquid-lyrics-styles-9.9.9-dev')"), true,
+    'running copy preserves an incoming dev stylesheet');
+  await evaluate("document.getElementById('liquid-lyrics-styles-10.0.0')?.remove(); document.getElementById('liquid-lyrics-styles-9.9.9-dev')?.remove();");
 
   // v1.3.2 and older cannot be stopped; their style element is the sign one has loaded. They are
   // watched for even after a clean check, since one can be installed later.

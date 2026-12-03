@@ -97,7 +97,7 @@ async function main() {
   if (!claimInstance(instance)) return;
   // Watched even when marked clean: an old copy can be installed after the check, and watching the
   // head's direct children costs almost nothing.
-  teardown.push(watchForLegacyCopy(yieldToLegacyCopy));
+  teardown.push(watchForLegacyCopy(yieldToLegacyCopy, instance));
   exposeCleanUp();
   teardown.push(() => { if (window.LiquidLyrics?.cleanUp === cleanUp) delete window.LiquidLyrics; });
   scheduleCheck(false);
