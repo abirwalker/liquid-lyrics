@@ -22,7 +22,8 @@ const CREDITS_END_POSITION = 0.7;
 const SKELETON_LINE_COUNT = 5;
 const IDLE_POLL_MS = 250;
 // AMLL's seek spring is underdamped, so mass sets the overshoot: ~3% at 1.1, ~5% at 1.3.
-// 1.1 is a touch softer than AMLL's 0.9 without bouncing on line changes; long jumps and the entry animation bounce.
+// 1.1 is a touch softer than AMLL's 0.9 without bouncing on line changes; the entry animation bounces.
+// The overshoot scales with distance, so long seeks are critically damped: 5% of a 30-line jump is ~100px past the line.
 const CALM_SPRING_MASS = 1.1;
 const BOUNCY_SPRING_MASS = 1.3;
 const SHORT_JUMP_LINES = 3;
@@ -330,9 +331,17 @@ class CreditsLyricPlayer extends DomLyricPlayer {
         origUpdateSpring(isInterludeActive, isSeeking, isEndOfSong);
         const index = (this as any).timelineController?.getSnapshot().scrollToIndex;
         const known = typeof index === 'number';
-        const longJump = !known || this.lastSpringIndex === null || Math.abs(index - this.lastSpringIndex) > SHORT_JUMP_LINES;
+        const entry = !known || this.lastSpringIndex === null;
+        const longJump = entry || Math.abs(index - this.lastSpringIndex!) > SHORT_JUMP_LINES;
         this.lastSpringIndex = known ? index : null;
-        this.setLinePosYSpringParams({ mass: isSeeking && longJump ? BOUNCY_SPRING_MASS : CALM_SPRING_MASS });
+        if (!isSeeking || !longJump) {
+          this.setLinePosYSpringParams({ mass: CALM_SPRING_MASS });
+        } else if (entry) {
+          this.setLinePosYSpringParams({ mass: BOUNCY_SPRING_MASS });
+        } else {
+          const { stiffness } = (this as any).posYSpringParams;
+          this.setLinePosYSpringParams({ mass: CALM_SPRING_MASS, damping: 2 * Math.sqrt(stiffness * CALM_SPRING_MASS) });
+        }
       };
     }
     const layoutCalc = (this as any).layoutCalculator;
