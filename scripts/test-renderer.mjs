@@ -198,23 +198,28 @@ try {
   await wait(700);
   assert.equal(await evaluate("document.querySelector('.ll-background').dataset.ready"), 'true',
     'background remains visible through the album transition');
-  // A long seek lands on its line without passing it; AMLL's seek spring overshot by ~5% of the jump.
+  // A long backward seek lands on its line without passing it; long forward seeks keep their bounce.
+  const seekOvershoot = async (line, progress) => {
+    const path = await evaluate(`new Promise(done => {
+      const spring = fixture.view.player.currentLyricGroups[${line}].posY;
+      const samples = [spring.currentPosition];
+      const t0 = performance.now();
+      fixture.setProgress(${progress});
+      (function sample() {
+        samples.push(spring.currentPosition);
+        if (performance.now() - t0 < 2000) requestAnimationFrame(sample); else done({ samples, end: spring.targetPosition });
+      })();
+    })`);
+    const direction = Math.sign(path.end - path.samples[0]);
+    assert.ok(Math.abs(path.end - path.samples[0]) > 200, `seek to line ${line} scrolls the lyrics`);
+    return Math.max(...path.samples.map(p => (p - path.end) * direction));
+  };
   await evaluate(`fixture.view.setLyrics(fixture.fixture('word')); fixture.setProgress(29500)`);
   await wait(1500);
-  const seekPath = await evaluate(`new Promise(done => {
-    const spring = fixture.view.player.currentLyricGroups[1].posY;
-    const samples = [spring.currentPosition];
-    const t0 = performance.now();
-    fixture.setProgress(5500);
-    (function sample() {
-      samples.push(spring.currentPosition);
-      if (performance.now() - t0 < 2000) requestAnimationFrame(sample); else done({ samples, end: spring.targetPosition });
-    })();
-  })`);
-  const seekDirection = Math.sign(seekPath.end - seekPath.samples[0]);
-  const seekOvershoot = Math.max(...seekPath.samples.map(p => (p - seekPath.end) * seekDirection));
-  assert.ok(Math.abs(seekPath.end - seekPath.samples[0]) > 200, 'long backward seek scrolls the lyrics');
-  assert.ok(seekOvershoot < 1, `long backward seek does not overshoot its line: ${seekOvershoot.toFixed(1)}px`);
+  const backwardOvershoot = await seekOvershoot(1, 4100);
+  assert.ok(backwardOvershoot < 1, `long backward seek does not overshoot its line: ${backwardOvershoot.toFixed(1)}px`);
+  const forwardOvershoot = await seekOvershoot(7, 28100);
+  assert.ok(forwardOvershoot > 1, `long forward seek keeps its bounce: ${forwardOvershoot.toFixed(1)}px`);
   const spotifyInterludeRows = await evaluate("fixture.spotifyInterludeFixture().lines.map(line => line.text)");
   assert.deepEqual(spotifyInterludeRows, ['First line', 'Next line']);
   await evaluate('fixture.setProgress(6000); fixture.setAutoAdvance(true); fixture.view.setLyrics(fixture.spotifyInterludeFixture())');
