@@ -198,6 +198,22 @@ try {
   await wait(700);
   assert.equal(await evaluate("document.querySelector('.ll-background').dataset.ready"), 'true',
     'background remains visible through the album transition');
+  // Closing before a cover finishes loading must not leave the background hidden on the next open.
+  await evaluate(`(() => {
+    fixture.view.updateTrack({ metadata: {} });
+    const cover = document.createElement('canvas');
+    cover.width = cover.height = 128;
+    const context = cover.getContext('2d');
+    context.fillStyle = '#7a2d5c';
+    context.fillRect(0, 0, 128, 128);
+    fixture.view.updateTrack({ metadata: { image_url: cover.toDataURL() } });
+    fixture.view.unmount();
+  })()`);
+  await wait(700);
+  await evaluate('fixture.view.mount()');
+  await until(`document.querySelector('.ll-background').dataset.ready === 'true'`);
+  assert.equal(await evaluate("document.querySelector('.ll-background').dataset.ready"), 'true',
+    'background shows after closing and reopening during a cover load');
   // A long backward seek lands on its line without passing it; long forward seeks keep their bounce.
   const seekOvershoot = async (line, progress) => {
     const path = await evaluate(`new Promise(done => {

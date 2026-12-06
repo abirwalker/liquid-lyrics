@@ -811,6 +811,9 @@ export class LyricsView {
           if (!this.isOpen) {
             this.pruneStaleBackgroundMeshes(1);
             background.pause();
+            // Closed before the cover was shown: let the next open load it again, or the
+            // background stays hidden until the track changes.
+            if (version === this.artworkVersion) this.artworkRequestVersion = -1;
           }
           return;
         }
