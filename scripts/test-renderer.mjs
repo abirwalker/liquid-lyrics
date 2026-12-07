@@ -1086,6 +1086,13 @@ try {
     await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();[...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent===${JSON.stringify(label)}).click();`);
     assert.equal(await evaluate('trackNavigation.at(-1)'),path,'menu resolves current '+label);
   }
+  await evaluate(`window.instrumentalToggles=0;fixture.view.setInstrumentalToggle({marked:false,toggle:()=>window.instrumentalToggles++});document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();[...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent==='Mark as instrumental').click();`);
+  assert.equal(await evaluate('window.instrumentalToggles'),1,'menu offers marking a track without lyrics as instrumental');
+  await evaluate(`fixture.view.setInstrumentalToggle({marked:true,toggle:()=>{}});document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.ll-track-menu button')].some(b=>b.textContent==='Unmark instrumental')`),true,'marked track offers unmarking');
+  await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();fixture.view.setInstrumentalToggle(null);document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.ll-track-menu button')].some(b=>b.textContent.includes('instrumental'))`),false,'instrumental item is hidden while lyrics show');
+  await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();delete window.instrumentalToggles;`);
   await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click()`);
   await wait(180);
   await writeFile(resolve(out,'track-actions-menu.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
