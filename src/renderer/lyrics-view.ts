@@ -585,7 +585,7 @@ export class LyricsView {
   public setLyrics(result: LyricsResult | null) {
     this.frameErrorLogged = false;
     if (!result || result.instrumental) {
-      this.showStatus(result?.instrumental ? 'Instrumental track' : getNoLyricsMessage());
+      this.showStatus(getNoLyricsMessage(result?.instrumental));
       return;
     }
 
