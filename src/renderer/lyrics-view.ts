@@ -6,6 +6,7 @@ import { convertToAmllLines, type DisplayLyricLine } from './adapter';
 import { getSongwriters, isRecord } from '../types/types';
 import { TrackPanel } from './track-panel';
 import { FullscreenControls } from './fullscreen-controls';
+import type { InstrumentalToggle } from './track-actions';
 import { getNoLyricsMessage, resetNoLyricsMessage } from '../storage/no-lyrics';
 import { logger } from '../utils/logger';
 
@@ -428,6 +429,7 @@ export class LyricsView {
   private fullscreen = false;
   private returnToMain = false;
   private fullscreenControls: FullscreenControls | null = null;
+  private instrumentalToggle: InstrumentalToggle | null = null;
   private fullscreenTrigger: HTMLElement | null = null;
   private rootOverflow = '';
   private bodyOverflow = '';
@@ -582,10 +584,15 @@ export class LyricsView {
     this.background?.setStaticMode(!animate || !globalThis.Spicetify?.Player.isPlaying());
   }
 
+  public setInstrumentalToggle(toggle: InstrumentalToggle | null) {
+    this.instrumentalToggle = toggle;
+    if (this.fullscreenControls) this.fullscreenControls.trackActions.instrumentalToggle = toggle;
+  }
+
   public setLyrics(result: LyricsResult | null) {
     this.frameErrorLogged = false;
     if (!result || result.instrumental) {
-      this.showStatus(result?.instrumental ? 'Instrumental track' : getNoLyricsMessage());
+      this.showStatus(getNoLyricsMessage(result?.instrumental));
       return;
     }
 
@@ -867,6 +874,7 @@ export class LyricsView {
     document.body.append(this.overlay);
     this.trackPanel.setFullscreen(true);
     this.fullscreenControls = new FullscreenControls(() => this.exitFullscreen());
+    this.fullscreenControls.trackActions.instrumentalToggle = this.instrumentalToggle;
     this.trackPanel.element.append(this.fullscreenControls.element);
     this.overlay.append(this.fullscreenControls.exitButton, this.fullscreenControls.volume, this.fullscreenControls.trackActions.feedback);
     this.player.setReadingPosition(LYRIC_ALIGN_POSITION);

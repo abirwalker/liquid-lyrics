@@ -10,6 +10,7 @@ import { isValidResult as validLyrics } from '../src/types/types';
 import type { LyricsResult as Lyrics, LyricsProvider } from '../src/types/types';
 import { fetchLyricsChain, createDefaultChain, fetchLyrics } from '../src/lyrics/chain';
 import { LyricsCache, MemoryCache, IndexedDbStorage, getCacheKeys, normalizeString } from '../src/storage/cache';
+import { setMarkedInstrumental } from '../src/storage/instrumental-marks';
 import { extractQuery } from '../src/player/listener';
 import { cleanTitle, createCleanQuery } from '../src/lyrics/cleaner';
 import { enableLLDebug, isDebugLogging } from '../src/utils/logger';
@@ -868,6 +869,21 @@ export async function runBoundaryChecks() {
     const upgraded = await fetchLyrics(query, undefined, staticCache);
     check(upgraded?.source === 'lyricsplus' && upgraded.lines[0].timing === 'word' && !upgraded.cached,
       'Cached static lyrics are upgraded when a synced provider responds');
+    const instrumentalCache = new LyricsCache();
+    await instrumentalCache.set(query, { source: 'lrclib', instrumental: true, lines: [] });
+    let instrumentalRequests = 0;
+    globalThis.fetch = async () => { instrumentalRequests++; return new Response(null, { status: 404 }); };
+    const cachedInstrumental = await fetchLyrics(query, undefined, instrumentalCache);
+    check(cachedInstrumental?.instrumental === true && cachedInstrumental.cached === true && instrumentalRequests === 0,
+      'Cached instrumental tracks are not looked up again');
+    setMarkedInstrumental('markedTrack', true);
+    let markedRequests = 0;
+    globalThis.fetch = async () => { markedRequests++; return new Response(null, { status: 404 }); };
+    const marked = await fetchLyrics({ ...query, spotifyId: 'markedTrack' }, undefined, new LyricsCache());
+    check(marked?.source === 'user' && marked.instrumental && markedRequests === 0, 'Tracks marked instrumental are not looked up');
+    setMarkedInstrumental('markedTrack', false);
+    await fetchLyrics({ ...query, spotifyId: 'markedTrack', skipCache: true }, undefined, new LyricsCache());
+    check(markedRequests > 0, 'Unmarked tracks are looked up again');
     let mixedBiniAttempts = 0;
     globalThis.fetch = async input => {
       const url = String(input);

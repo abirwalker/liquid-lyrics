@@ -5,6 +5,7 @@ import { fetchLyrics } from './lyrics/chain';
 import { createLyricsController, initPlayerListener } from './player/listener';
 import { fetchSpotifySongwriters } from './player/credits';
 import { LyricsView } from './renderer/lyrics-view';
+import { MARKED_INSTRUMENTAL_SOURCE, setMarkedInstrumental } from './storage/instrumental-marks';
 import type { LyricsResult } from './types/types';
 
 declare global {
@@ -320,6 +321,16 @@ async function main() {
       lyricsView.setLyrics(null);
       displayedResult = null;
     }
+    const spotifyId = state.query?.spotifyId;
+    const marked = state.result?.source === MARKED_INSTRUMENTAL_SOURCE;
+    // Offered only when no provider found lyrics, so a mark can't hide lyrics that were showing.
+    lyricsView.setInstrumentalToggle(spotifyId && (state.status === 'unavailable' || marked) ? {
+      marked,
+      toggle: () => {
+        setMarkedInstrumental(spotifyId, !marked);
+        void controller.refetch(state.item, false);
+      },
+    } : null);
   });
 
   if (isDev && typeof window !== 'undefined') {

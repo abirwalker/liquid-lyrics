@@ -406,23 +406,33 @@ try {
   })()`);
   assert.ok([
     "Just vibe. We'll bring the lyrics back next track.",
-    "Congratulations, you get a break from singing!",
-    "Words would only ruin the masterpiece.",
-    "Humming instructions not included.",
     "You're gonna have to guess this one... if it even has one.",
     "No lyrics for this one, just listen.",
     "Make up your own words. Nobody's judging.",
-    "All rhythm, zero reading required.",
     "Too mysterious to have written lyrics.",
     "Checked everywhere. Still nothing.",
     "Just nod along like you know every word.",
+    "The lyrics are out to lunch.",
+    "Lost the words somewhere. Keep the tune.",
+    "Freestyle it. We won't tell.",
   ].includes(noLyricsCheck.text), `unexpected no-lyrics message: ${noLyricsCheck.text}`);
   assert.ok(noLyricsCheck.cxDelta < 0.5 && noLyricsCheck.cyDelta < 0.5 && noLyricsCheck.widthDelta < 0.5,
     `status box must align mathematically with lyric player: ${JSON.stringify(noLyricsCheck)}`);
   assert.equal(noLyricsCheck.statusWeight, noLyricsCheck.playerWeight, 'no-lyrics font weight matches lyrics');
   assert.equal(noLyricsCheck.statusSize, noLyricsCheck.playerSize, 'no-lyrics font size matches lyrics');
   await evaluate("fixture.view.setLyrics({source:'test',instrumental:true,lines:[]})");
-  assert.equal(await evaluate("document.querySelector('.ll-status-msg').textContent"), 'Instrumental track');
+  const instrumentalText = await evaluate("document.querySelector('.ll-status-msg').textContent");
+  assert.ok([
+    "Words would only ruin the masterpiece.",
+    "All rhythm, zero reading required.",
+    "Congratulations, you get a break from singing!",
+    "Humming instructions not included.",
+    "No words needed. The music's doing the talking.",
+    "Air guitar, air drums, whatever you've got.",
+    "This one speaks in chords.",
+    "The singer took the day off. The band didn't.",
+    "Go ahead, conduct the invisible orchestra.",
+  ].includes(instrumentalText), `unexpected instrumental message: ${instrumentalText}`);
   await evaluate('fixture.view.unmount()');
   assert.equal(await evaluate("document.querySelector('#original').style.display"), 'flex');
   assert.equal(await evaluate("document.querySelector('#liquid-lyrics-overlay') === null"), true);
@@ -1076,6 +1086,13 @@ try {
     await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();[...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent===${JSON.stringify(label)}).click();`);
     assert.equal(await evaluate('trackNavigation.at(-1)'),path,'menu resolves current '+label);
   }
+  await evaluate(`window.instrumentalToggles=0;fixture.view.setInstrumentalToggle({marked:false,toggle:()=>window.instrumentalToggles++});document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();[...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent==='Mark as instrumental').click();`);
+  assert.equal(await evaluate('window.instrumentalToggles'),1,'menu offers marking a track without lyrics as instrumental');
+  await evaluate(`fixture.view.setInstrumentalToggle({marked:true,toggle:()=>{}});document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.ll-track-menu button')].some(b=>b.textContent==='Unmark instrumental')`),true,'marked track offers unmarking');
+  await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();fixture.view.setInstrumentalToggle(null);document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.ll-track-menu button')].some(b=>b.textContent.includes('instrumental'))`),false,'instrumental item is hidden while lyrics show');
+  await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();delete window.instrumentalToggles;`);
   await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click()`);
   await wait(180);
   await writeFile(resolve(out,'track-actions-menu.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));

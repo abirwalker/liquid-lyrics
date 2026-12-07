@@ -5,8 +5,11 @@ const ICON_OPEN_TRACK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill-
 const ICON_ARTIST = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.692 9.133a.202.202 0 01-.1-.143.202.202 0 01.046-.169l.925-1.084a4.035 4.035 0 00.967-2.619v-.353a4.044 4.044 0 00-1.274-2.94A4.011 4.011 0 007.233.744C5.124.881 3.472 2.7 3.472 4.886v.232c0 .96.343 1.89.966 2.618l.925 1.085a.203.203 0 01.047.169.202.202 0 01-.1.143l-2.268 1.304a4.04 4.04 0 00-2.041 3.505V15h1v-1.058c0-1.088.588-2.098 1.537-2.637L5.808 10a1.205 1.205 0 00.316-1.828l-.926-1.085a3.028 3.028 0 01-.726-1.969v-.232c0-1.66 1.241-3.041 2.826-3.144a2.987 2.987 0 012.274.812c.618.579.958 1.364.958 2.21v.354c0 .722-.258 1.421-.728 1.969l-.925 1.085A1.205 1.205 0 009.194 10l.341.196c.284-.248.6-.459.954-.605l-.797-.458zM13 6.334v4.665a2.156 2.156 0 00-1.176-.351c-1.2 0-2.176.976-2.176 2.176S10.625 15 11.824 15 14 14.024 14 12.824V8.065l1.076.622.5-.866L13 6.334zM11.824 14a1.177 1.177 0 01-1.176-1.176A1.177 1.177 0 1111.824 14z"/></svg>';
 const ICON_ALBUM = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7.5 0a7.5 7.5 0 100 15 7.5 7.5 0 000-15zm0 14.012C3.909 14.012.988 11.091.988 7.5S3.909.988 7.5.988s6.512 2.921 6.512 6.512-2.921 6.512-6.512 6.512zM7.5 5a2.5 2.5 0 100 5 2.5 2.5 0 000-5zm0 4.012c-.834 0-1.512-.678-1.512-1.512S6.666 5.988 7.5 5.988s1.512.679 1.512 1.512S8.334 9.012 7.5 9.012z"/></svg>';
 const ICON_LINK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8.492 6.619a.522.522 0 00.058.737c.45.385.723.921.77 1.511.046.59-.14 1.163-.524 1.613l-2.372 2.777c-.385.45-.921.724-1.512.77a2.21 2.21 0 01-1.613-.524 2.22 2.22 0 01-.246-3.125l1.482-1.735a.522.522 0 10-.795-.679L2.259 9.7a3.266 3.266 0 00.362 4.599 3.237 3.237 0 002.374.771 3.234 3.234 0 002.224-1.134l2.372-2.777c.566-.663.84-1.505.771-2.375A3.238 3.238 0 009.228 6.56a.523.523 0 00-.736.059zm4.887-4.918A3.233 3.233 0 0011.004.93 3.234 3.234 0 008.78 2.064L6.409 4.84a3.241 3.241 0 00-.772 2.374 3.238 3.238 0 001.134 2.224.519.519 0 00.738-.058.522.522 0 00-.058-.737 2.198 2.198 0 01-.771-1.511 2.208 2.208 0 01.524-1.613l2.372-2.777c.385-.45.921-.724 1.512-.77a2.206 2.206 0 011.613.524 2.22 2.22 0 01.246 3.125l-1.482 1.735a.522.522 0 10.795.679L13.741 6.3a3.266 3.266 0 00-.362-4.599z"/></svg>';
+const ICON_NOTE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 1H6v9.05A2.5 2.5 0 107 12V4h5v5.05A2.5 2.5 0 1013 11V1z"/></svg>';
 const ICON_CHECK_CIRCLE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M8 15A7 7 0 108 1a7 7 0 000 14zm3.78-8.72a.75.75 0 00-1.06-1.06L6.75 9.19 5.28 7.72a.75.75 0 00-1.06 1.06l2 2a.75.75 0 001.06 0l4.5-4.5z"/></svg>';
 const ICON_ERROR_CIRCLE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M8 15A7 7 0 108 1a7 7 0 000 14zM8 4a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 018 4zm0 7.75a.875.875 0 100-1.75.875.875 0 000 1.75z"/></svg>';
+
+export type InstrumentalToggle = { marked: boolean; toggle: () => void };
 
 export class TrackActions {
   readonly element = document.createElement('div');
@@ -22,6 +25,7 @@ export class TrackActions {
   private copyRequest = 0;
   private events = new AbortController();
   private uri: string | undefined;
+  instrumentalToggle: InstrumentalToggle | null = null;
 
   constructor() {
     this.element.className = 'll-track-actions';
@@ -258,6 +262,9 @@ export class TrackActions {
         .then(() => this.showFeedback('Song link copied', request, true))
         .catch(() => this.showFeedback('Could not copy song link', request, false));
     }, true);
+    const instrumental = this.instrumentalToggle;
+    if (instrumental) action(instrumental.marked ? 'Unmark instrumental' : 'Mark as instrumental',
+      spotifyIcon('lyrics', ICON_NOTE), instrumental.toggle);
     this.menu.hidden = false;
     const anchor = this.more.getBoundingClientRect();
     const host = this.menu.offsetParent?.getBoundingClientRect() ?? new DOMRect(0, 0, innerWidth, innerHeight);

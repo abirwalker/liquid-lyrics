@@ -8,6 +8,7 @@ import { createLrclibProvider } from './providers/lrclib';
 import { createSpotifyLyricsProvider, isSpotifyInterludeText } from './providers/spotify';
 import { ProviderUnavailable } from './providers/request';
 import { defaultCache } from '../storage/cache';
+import { isMarkedInstrumental, markedInstrumentalResult } from '../storage/instrumental-marks';
 import { cleanTitle, getPrimaryArtist, createCleanQuery } from './cleaner';
 
 export { cleanTitle, getPrimaryArtist, createCleanQuery };
@@ -104,6 +105,7 @@ export async function fetchLyrics(
   signal?: AbortSignal,
   cache = defaultCache,
 ): Promise<LyricsResult | null> {
+  if (!query.probeAll && isMarkedInstrumental(query.spotifyId)) return markedInstrumentalResult();
   const cleanQ = createCleanQuery(query);
   const { primary, fallback } = createProviderTiers(query);
   const providers = [...primary, ...fallback];
@@ -156,7 +158,8 @@ export async function fetchLyrics(
   if (!query.skipCache && !probeAll && cache) {
     const cached = await readCache(query);
     if (cached.hit && cached.result) {
-      if (lyricQuality(cached.result) === 3) return { ...cached.result, cached: true };
+      // Instrumental only wins when no provider had lyrics, so asking them again finds nothing.
+      if (lyricQuality(cached.result) === 3 || cached.result.instrumental) return { ...cached.result, cached: true };
       cachedFallback = cached.result;
     }
     if (cachedFallback && lyricQuality(cachedFallback) === 2) return { ...cachedFallback, cached: true };
