@@ -1200,6 +1200,19 @@ try {
   await wait(150); await untilArtwork(true);
   assert.equal(await artworkVisible(),true,'fullscreen retains artwork space when image is unavailable');
   assert.ok(await evaluate(`document.querySelector('.ll-fullscreen-timeline').getBoundingClientRect().height>0`),'missing artwork does not hide playback');
+  // Pointer light reaches only nearby glass; distant surfaces are switched off once, then not rewritten on every move.
+  const pointAtExit = dy => `(()=>{const r=document.querySelector('.ll-fullscreen-exit').getBoundingClientRect();document.dispatchEvent(new PointerEvent('pointermove',{clientX:r.left+r.width/2,clientY:r.top+r.height/2+${dy}}));})()`;
+  assert.ok(await evaluate(`(()=>{const a=document.querySelector('.ll-fullscreen-exit').getBoundingClientRect(),b=document.querySelector('.ll-fullscreen-play').getBoundingClientRect();return Math.hypot(a.x-b.x,a.y-b.y)>400;})()`),'play button is beyond the pointer light reach of the exit button');
+  await evaluate(pointAtExit(0));
+  await until(`+document.querySelector('.ll-fullscreen-exit').style.getPropertyValue('--ll-light')>0.9`);
+  assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-play').style.getPropertyValue('--ll-light')`),'0','glass beyond the pointer light reach is unlit');
+  const distantStyle = await evaluate(`document.querySelector('.ll-fullscreen-play').getAttribute('style')`);
+  await evaluate(pointAtExit(4));
+  await until(`document.querySelector('.ll-fullscreen-exit').style.getPropertyValue('--ll-py')!=='50.0%'`);
+  assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-play').getAttribute('style')`),distantStyle,'distant glass is left alone while the pointer moves elsewhere');
+  await evaluate(`document.dispatchEvent(new PointerEvent('pointerout',{relatedTarget:null}))`);
+  await until(`document.querySelector('.ll-fullscreen-exit').style.getPropertyValue('--ll-light')===''`);
+  assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-play').style.getPropertyValue('--ll-light')`),'','pointer leaving the window clears the light on every surface');
   await evaluate(`document.querySelector('.ll-fullscreen-timeline input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
   assert.equal(await evaluate(`!!document.querySelector('.ll-fullscreen')`),false,'Escape inside the full screen dialog exits it');
   assert.equal(await evaluate(`document.querySelector('.ll-player')===mainPlayerBefore && !!document.querySelector('.main-view-container > #liquid-lyrics-overlay')`),true,'restores original main player');
@@ -1436,6 +1449,21 @@ try {
   await until('appFixture.modals.length > 0', 100, 100);
   assert.ok((await evaluate('appFixture.modals.join()')).includes('spicetify config extensions LyricsApp.JS-'),
     'file copy with an uppercase extension is found');
+  // Published v1.3.3 leaks its versioned stylesheet after losing claimInstance; the running copy
+  // removes stale versioned styles without touching incoming newer or dev builds' styles.
+  await evaluate(`document.head.append(
+    Object.assign(document.createElement('style'), { id: 'liquid-lyrics-styles-1.3.3' }),
+    Object.assign(document.createElement('style'), { id: 'liquid-lyrics-styles-10.0.0' }),
+    Object.assign(document.createElement('style'), { id: 'liquid-lyrics-styles-9.9.9-dev' }),
+  )`);
+  await until("!document.getElementById('liquid-lyrics-styles-1.3.3')");
+  assert.equal(await evaluate("!!document.getElementById('liquid-lyrics-styles-1.3.3')"), false,
+    'running copy removes leaked older versioned stylesheet');
+  assert.equal(await evaluate("!!document.getElementById('liquid-lyrics-styles-10.0.0')"), true,
+    'running copy preserves an incoming newer versioned stylesheet');
+  assert.equal(await evaluate("!!document.getElementById('liquid-lyrics-styles-9.9.9-dev')"), true,
+    'running copy preserves an incoming dev stylesheet');
+  await evaluate("document.getElementById('liquid-lyrics-styles-10.0.0')?.remove(); document.getElementById('liquid-lyrics-styles-9.9.9-dev')?.remove();");
 
   // v1.3.2 and older cannot be stopped; their style element is the sign one has loaded. They are
   // watched for even after a clean check, since one can be installed later.
