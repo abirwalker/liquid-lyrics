@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.0] - 2026-12-07
+
+- Mark a track as instrumental from the full-screen track menu when no lyrics are found; marked tracks skip the lyrics search until you unmark them.
+- Show instrumental tracks their own messages, add a few new ones for tracks without lyrics, and load instrumental tracks from the cache instead of searching every provider on each play.
+- Retry automatically when lyrics servers are unreachable (after 5 and 20 seconds, and again when back online), and show the "can't reach lyrics servers" message only during real outages.
+- Clean up the lyrics cache shortly after startup, keeping the newest 1000 entries, and ask AMLL first for songs with Chinese titles or artists.
+- Upgrade to AMLL Core 0.7.2, with word glows and floats that settle cleanly when a line ends.
+- Land long backward seeks on the new line without scrolling past it; long forward seeks keep their bounce.
+- Give the full-screen controls one live glass material with edge refraction and light that follows the pointer, keeping round edges at fractional display scales and staying smooth while the pointer moves.
+- Keep the background visible after closing the lyrics while a cover is still loading.
+- Remove styles left behind by older Liquid Lyrics copies, and detect renamed file copies such as liquid-lyrics (1).js.
+
 ## [1.3.3] - 2026-11-18
 
 - Run only one copy of Liquid Lyrics at a time, so updating from Marketplace no longer leaves the older version loading beside the new one.
