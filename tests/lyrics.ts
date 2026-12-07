@@ -868,6 +868,13 @@ export async function runBoundaryChecks() {
     const upgraded = await fetchLyrics(query, undefined, staticCache);
     check(upgraded?.source === 'lyricsplus' && upgraded.lines[0].timing === 'word' && !upgraded.cached,
       'Cached static lyrics are upgraded when a synced provider responds');
+    const instrumentalCache = new LyricsCache();
+    await instrumentalCache.set(query, { source: 'lrclib', instrumental: true, lines: [] });
+    let instrumentalRequests = 0;
+    globalThis.fetch = async () => { instrumentalRequests++; return new Response(null, { status: 404 }); };
+    const cachedInstrumental = await fetchLyrics(query, undefined, instrumentalCache);
+    check(cachedInstrumental?.instrumental === true && cachedInstrumental.cached === true && instrumentalRequests === 0,
+      'Cached instrumental tracks are not looked up again');
     let mixedBiniAttempts = 0;
     globalThis.fetch = async input => {
       const url = String(input);

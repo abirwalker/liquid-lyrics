@@ -156,7 +156,8 @@ export async function fetchLyrics(
   if (!query.skipCache && !probeAll && cache) {
     const cached = await readCache(query);
     if (cached.hit && cached.result) {
-      if (lyricQuality(cached.result) === 3) return { ...cached.result, cached: true };
+      // Instrumental only wins when no provider had lyrics, so asking them again finds nothing.
+      if (lyricQuality(cached.result) === 3 || cached.result.instrumental) return { ...cached.result, cached: true };
       cachedFallback = cached.result;
     }
     if (cachedFallback && lyricQuality(cachedFallback) === 2) return { ...cachedFallback, cached: true };
