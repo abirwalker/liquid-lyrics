@@ -1,5 +1,5 @@
 import { manualFileName } from './instance';
-import { removeOlderInstalls } from '../storage/marketplace';
+import { removeExtraInstalls } from '../storage/marketplace';
 import { logger } from './logger';
 
 const CLEAN_KEY = 'liquid-lyrics:clean-version';
@@ -31,7 +31,7 @@ export async function findManualCopies(ownSource: string | null): Promise<string
 // Marked clean only when a check finds nothing. Marketplace writes a removed entry back if another
 // extension is installed in the same session, so a check that removed something runs again next start.
 export async function checkCopies(version: string, ownSource: string | null): Promise<CopyReport> {
-  const [removed, manualFiles] = await Promise.all([removeOlderInstalls(version), findManualCopies(ownSource)]);
+  const [removed, manualFiles] = await Promise.all([removeExtraInstalls(), findManualCopies(ownSource)]);
   try {
     if (removed || manualFiles.length) localStorage.removeItem(CLEAN_KEY);
     else localStorage.setItem(CLEAN_KEY, version);

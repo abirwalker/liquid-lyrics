@@ -1,10 +1,17 @@
 import ts from 'typescript';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { access, appendFile, readdir, readFile } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import vm from 'node:vm';
+
+// Every release up to 1.4.0 was published at its own path, and Marketplace installs keep loading
+// that path. Each now holds the loader, which is pinned because changing it changes every install.
+const PUBLISHED_RELEASES = ['1.0.0', '1.1.0', '1.1.1', '1.1.2', '1.1.3', '1.1.4', '1.1.5', '1.1.6', '1.1.7',
+  '1.2.0', '1.2.1', '1.3.0', '1.3.1', '1.3.2', '1.3.3', '1.4.0'];
+const LOADER_SHA256 = '467a683f23b1ee94ead71aeac23e5c07592fb782c6d6aa8f1eb965e3dcf7c550';
 
 const ALLOWED_HTTP_PREFIXES = [
   'http://www.w3.org/',
@@ -256,6 +263,19 @@ if (pathToFileURL(resolve(process.argv[1] ?? '')).href === import.meta.url) {
     }
     for (const meta of ['package.json', 'manifest.json', 'Extension/CHANGELOG.md']) {
       checkConflictMarkers(meta, await readFile(resolve(root, meta), 'utf8'), report);
+    }
+    // Compared with LF endings, as committed and served; a Windows checkout has CRLF.
+    const loader = (await readFile(resolve(root, 'Extension/Build/loader.js'), 'utf8')).replace(/\r\n/g, '\n');
+    if (createHash('sha256').update(loader).digest('hex') !== LOADER_SHA256) {
+      report('error', 'Extension/Build/loader.js', 1,
+        'The loader changed, and every install runs it. If that is intended, update LOADER_SHA256 in scripts/ci-audit.mjs.');
+    }
+    for (const version of PUBLISHED_RELEASES) {
+      const path = `Extension/Build/v${version}/liquid-lyrics.js`;
+      const published = await readFile(resolve(root, path), 'utf8').catch(() => null);
+      if (published?.replace(/\r\n/g, '\n') !== loader) {
+        report('error', path, 1, 'Installs still load this published path; it must exist and hold Extension/Build/loader.js.');
+      }
     }
 
     const runners = await Promise.all([

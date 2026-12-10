@@ -16,8 +16,12 @@ const manifest = JSON.parse(await readFile(new URL('manifest.json', root), 'utf8
 if (lock.version !== pkg.version || lock.packages?.['']?.version !== pkg.version) {
   throw new Error('package-lock.json is out of date. Use npm version with --no-git-tag-version.');
 }
-if (manifest.version !== pkg.version || manifest.main !== `Extension/Build/${tag}/liquid-lyrics.js`) {
+if (manifest.version !== pkg.version || manifest.main !== 'Extension/Build/loader.js') {
   throw new Error('Marketplace metadata is out of date. Run npm run build before committing the release.');
+}
+const release = await readFile(new URL('Extension/Build/liquid-lyrics.js', root), 'utf8');
+if (release.split(/\r?\n/, 1)[0] !== `/*! Liquid Lyrics v${pkg.version}`) {
+  throw new Error(`Extension/Build/liquid-lyrics.js is not the ${pkg.version} build. Run npm run build before committing the release.`);
 }
 
 const changelog = await readFile(new URL('Extension/CHANGELOG.md', root), 'utf8');

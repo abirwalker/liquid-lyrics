@@ -55,7 +55,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            "Extension/Build/$GITHUB_REF_NAME/liquid-lyrics.js" \
+            Extension/Build/liquid-lyrics.js \
             --verify-tag \
             --title "Liquid Lyrics $GITHUB_REF_NAME" \
             --notes-file "$RUNNER_TEMP/release-notes.md"
+      # The loader learns of a release from the manifest on master, which jsDelivr keeps for up to 12
+      # hours. Purged after publishing, so the tag the manifest names already exists.
+      - name: Refresh jsDelivr
+        run: |
+          for file in manifest.json Extension/Build/liquid-lyrics.js; do
+            curl -fsS --retry 3 "https://purge.jsdelivr.net/gh/$GITHUB_REPOSITORY@master/$file" ||
+              echo "::warning::jsDelivr purge of $file failed. Installs update once its cache expires, within 12 hours."
+          done

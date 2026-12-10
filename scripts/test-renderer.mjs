@@ -42,9 +42,31 @@ const aliases = {
   '/extensions/lyricsapp.js': 'copy-0.0.1.js',
   '/extensions/LyricsApp.JS': 'copy-0.0.1.js',
   '/extensions/liquid-lyrics%20(1).js': 'copy-9.9.9.js',
+  '/gh/abirwalker/liquid-lyrics@v9.9.9/Extension/Build/liquid-lyrics.js': 'copy-9.9.9.js',
+  '/gh/untagged/liquid-lyrics@master/Extension/Build/liquid-lyrics.js': 'copy-9.9.9.js',
 };
+// Published release paths hold the loader, which asks the manifest for the release and loads it
+// from beside itself. "untagged" has a release whose tag is not pushed yet; "offline" has nothing.
+const loaderPaths = ['v1.3.0', 'v1.4.0']
+  .map(release => `/gh/abirwalker/liquid-lyrics@master/Extension/Build/${release}/liquid-lyrics.js`)
+  .concat(['untagged', 'offline'].map(repo => `/gh/${repo}/liquid-lyrics@master/Extension/Build/loader.js`));
+const manifests = ['abirwalker', 'untagged'].map(repo => `/gh/${repo}/liquid-lyrics@master/manifest.json`);
 const server = http.createServer(async (req, res) => {
-  const file = aliases[req.url] ?? (served.includes(req.url) ? req.url.slice(1) : null);
+  const path = req.url.split('?')[0];
+  if (loaderPaths.includes(path)) {
+    res.setHeader('Content-Type', 'text/javascript');
+    return res.end(await readFile(resolve('Extension/Build/loader.js')));
+  }
+  if (manifests.includes(path)) {
+    // jsDelivr allows any origin, and Spotify's page is on another one.
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    return res.end(JSON.stringify({ version: '9.9.9' }));
+  }
+  const file = aliases[path] ?? (served.includes(path) ? path.slice(1) : null);
+  if (!file && path.startsWith('/gh/')) {
+    res.statusCode = 404;
+    return res.end();
+  }
   res.setHeader('Content-Type', file?.endsWith('.js') ? 'text/javascript' : file ? 'text/css' : 'text/html');
   const entry = req.url.startsWith('/app') ? 'app-harness' : 'harness';
   res.end(file ? await readFile(resolve(out, file)) : `<!doctype html><link rel="stylesheet" href="/${entry}.css"><body><script src="/${entry}.js"></script></body>`);
@@ -1395,16 +1417,20 @@ try {
   assert.equal(await evaluate(`document.querySelectorAll('.ll-fullscreen-controls').length`),1,'replacement button works without duplicate controls');
   await evaluate(`appFixture.history.push('/')`);
   assert.equal(await evaluate(`document.querySelector('#liquid-lyrics-overlay')===null`),true,'route change cleans fullscreen');
-  // Updating from Marketplace leaves the older release installed under its own path, in localStorage
-  // (older Marketplace) or IndexedDB (newer Marketplace).
+  // Each release up to 1.4.0 was installed under its own path, in localStorage (older Marketplace) or
+  // IndexedDB (newer Marketplace). Those paths now hold the loader, so one install is enough.
   const appUrl = `http://127.0.0.1:${server.address().port}/app?modern`;
   const installKey = version => `marketplace:installed:abirwalker/liquid-lyrics/Extension/Build/v${version}/liquid-lyrics.js`;
-  // A fixed-path install keeps its install-time version while loading the newest build, so it must stay.
-  const fixedInstall = 'marketplace:installed:abirwalker/liquid-lyrics/Extension/liquid-lyrics.js';
-  const installs = [installKey('0.9.0'), installKey('1.0.0'), installKey('2.0.0'), fixedInstall, 'marketplace:installed:someone/other/other.js'];
-  const record = key => key === fixedInstall ? JSON.stringify({ manifest: { version: '0.1.0' } }) : '{}';
-  await evaluate(`(async () => {
+  const loaderInstall = 'marketplace:installed:abirwalker/liquid-lyrics/Extension/Build/loader.js';
+  // A path without a version is not an old release, so it is never removed.
+  const unknownInstall = 'marketplace:installed:abirwalker/liquid-lyrics/Extension/liquid-lyrics.js';
+  const otherInstall = 'marketplace:installed:someone/other/other.js';
+  let installs = [installKey('0.9.0'), installKey('1.10.0'), installKey('1.9.0'), loaderInstall, unknownInstall, otherInstall];
+  const record = key => key === loaderInstall ? JSON.stringify({ manifest: { version: '0.1.0' } }) : '{}';
+  const seedInstalls = () => evaluate(`(async () => {
     const keys = ${JSON.stringify(installs)};
+    localStorage.removeItem('liquid-lyrics:clean-version');
+    for (const key of Object.keys(localStorage)) if (key.startsWith('marketplace:')) localStorage.removeItem(key);
     localStorage.removeItem('liquid-lyrics:clean-version');
     localStorage.setItem('marketplace:installed-extensions', JSON.stringify(keys));
     const records = ${JSON.stringify(Object.fromEntries(installs.map(key => [key, record(key)])))};
@@ -1413,6 +1439,7 @@ try {
     opening.onupgradeneeded = () => opening.result.createObjectStore('settings', { keyPath: 'key' });
     const db = await new Promise(resolve => { opening.onsuccess = () => resolve(opening.result); });
     const writing = db.transaction('settings', 'readwrite');
+    writing.objectStore('settings').clear();
     writing.objectStore('settings').put({ key: 'marketplace:installed-extensions', value: JSON.stringify(keys) });
     for (const key of keys) writing.objectStore('settings').put({ key, value: records[key] });
     await new Promise(resolve => { writing.oncomplete = resolve; });
@@ -1426,22 +1453,36 @@ try {
     db.close();
     return JSON.stringify({
       localList: JSON.parse(localStorage.getItem('marketplace:installed-extensions')),
-      localRecords: ${JSON.stringify(installs)}.filter(key => localStorage.getItem(key) !== null),
+      localRecords: Object.keys(localStorage).filter(key => key.startsWith('marketplace:installed:')).sort(),
       dbList: JSON.parse(records.find(record => record.key === 'marketplace:installed-extensions').value),
-      dbRecords: records.map(record => record.key).filter(key => key !== 'marketplace:installed-extensions'),
+      dbRecords: records.map(record => record.key).filter(key => key !== 'marketplace:installed-extensions').sort(),
     });
   })()`;
   const cleanVersion = "localStorage.getItem('liquid-lyrics:clean-version')";
+  const expectInstalls = (kept, message) => evaluate(readInstalls).then(state => assert.deepEqual(JSON.parse(state),
+    { localList: kept, localRecords: [...kept].sort(), dbList: kept, dbRecords: [...kept].sort() }, message));
+  await seedInstalls();
   await command('Page.navigate', { url: appUrl });
   await until("document.querySelectorAll('.ll-toggle').length === 1 && !!globalThis.Spicetify?.Player?.data");
-  await until(`(${readInstalls}).then(state => !state.includes('v0.9.0'))`);
-  const kept = installs.slice(1);
-  assert.deepEqual(JSON.parse(await evaluate(readInstalls)), { localList: kept, localRecords: kept, dbList: kept, dbRecords: kept },
-    'older Liquid Lyrics installs are removed; current, newer, fixed-path and other extensions stay');
+  await until(`(${readInstalls}).then(state => !state.includes('v1.9.0'))`);
+  await expectInstalls([loaderInstall, unknownInstall, otherInstall],
+    'with the loader installed, every release path is removed; other paths and extensions stay');
   assert.equal(await evaluate(cleanVersion), null, 'a check that removed something runs again next start');
   await command('Page.navigate', { url: appUrl });
   await until(`${cleanVersion} === '1.0.0'`);
   assert.equal(await evaluate(cleanVersion), '1.0.0', 'a check that finds nothing is remembered');
+  installs = installs.filter(key => key !== loaderInstall);
+  await seedInstalls();
+  await command('Page.navigate', { url: appUrl });
+  await until("document.querySelectorAll('.ll-toggle').length === 1 && !!globalThis.Spicetify?.Player?.data");
+  await until(`(${readInstalls}).then(state => !state.includes('v1.9.0'))`);
+  await expectInstalls([installKey('1.10.0'), unknownInstall, otherInstall],
+    'without the loader install, the newest release path stays, compared by version rather than text');
+  installs = [installKey('1.3.0')];
+  await seedInstalls();
+  await command('Page.navigate', { url: appUrl });
+  await until(`${cleanVersion} === '1.0.0'`);
+  await expectInstalls([installKey('1.3.0')], 'an only install is never removed, even from an older release path');
 
   // Marketplace treats each release path as a separate install, so several copies can boot in one page.
   await command('Page.navigate', { url: appUrl });
@@ -1510,6 +1551,36 @@ try {
   assert.equal(await evaluate("!!document.getElementById('liquid-lyrics-styles-9.9.9-dev')"), true,
     'running copy preserves an incoming dev stylesheet');
   await evaluate("document.getElementById('liquid-lyrics-styles-10.0.0')?.remove(); document.getElementById('liquid-lyrics-styles-9.9.9-dev')?.remove();");
+
+  // Someone with two release paths installed runs two loaders, which add the release once. It comes
+  // from jsDelivr, so it counts as the Marketplace copy.
+  const cdn = `http://jsdelivr.localhost:${server.address().port}/gh`;
+  const release = 'script[data-liquid-lyrics-bundle]';
+  await command('Page.navigate', { url: appUrl });
+  await until("document.querySelectorAll('.ll-toggle').length === 1 && !!globalThis.Spicetify?.Player?.data");
+  for (const path of ['v1.3.0', 'v1.4.0']) {
+    await loadCopy('loader', `${cdn}/abirwalker/liquid-lyrics@master/Extension/Build/${path}/liquid-lyrics.js?time=1`);
+  }
+  await until("globalThis[Symbol.for('liquid-lyrics.instance')]?.version === '9.9.9'");
+  assert.equal(await evaluate(`document.querySelectorAll('${release}').length`), 1, 'two loaders add the release once');
+  assert.equal(await evaluate(`document.querySelector('${release}').src`), `${cdn}/abirwalker/liquid-lyrics@v9.9.9/Extension/Build/liquid-lyrics.js`,
+    'loader fetches the tagged release named by the manifest, from its own domain');
+  assert.equal(await evaluate("globalThis[Symbol.for('liquid-lyrics.instance')]?.origin"), 'marketplace', 'release from the loader counts as the Marketplace copy');
+  assert.equal(await running(), '1,9.9.9', 'release from the loader replaces the running copy');
+  await command('Page.navigate', { url: appUrl });
+  await until("document.querySelectorAll('.ll-toggle').length === 1 && !!globalThis.Spicetify?.Player?.data");
+  await loadCopy('loader', `${cdn}/untagged/liquid-lyrics@master/Extension/Build/loader.js`);
+  await until("globalThis[Symbol.for('liquid-lyrics.instance')]?.version === '9.9.9'");
+  assert.equal(await evaluate(`document.querySelectorAll('${release}').length`), 1, 'a missing tag leaves one release script');
+  assert.ok((await evaluate(`document.querySelector('${release}').src`)).startsWith(`${cdn}/untagged/liquid-lyrics@master/Extension/Build/liquid-lyrics.js?d=`),
+    'a release whose tag is not pushed yet loads from the branch, once a day');
+  await command('Page.navigate', { url: appUrl });
+  await until("document.querySelectorAll('.ll-toggle').length === 1 && !!globalThis.Spicetify?.Player?.data");
+  await evaluate('window.loaderNotices = []; Spicetify.showNotification = (...notice) => loaderNotices.push(notice)');
+  await loadCopy('loader', `${cdn}/offline/liquid-lyrics@master/Extension/Build/loader.js`);
+  await until('loaderNotices.length > 0');
+  assert.deepEqual(JSON.parse(await evaluate('JSON.stringify(loaderNotices)')),
+    [['Liquid Lyrics could not load. Check your connection, then restart Spotify.', true]], 'loader reports a release that cannot be fetched');
 
   // v1.3.2 and older cannot be stopped; their style element is the sign one has loaded. They are
   // watched for even after a clean check, since one can be installed later.
