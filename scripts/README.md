@@ -1,6 +1,12 @@
 # Building, testing and releasing
 
-`npm run build` creates the extension. Its postbuild hook runs prepare-marketplace.mjs, which generates manifest.json and Extension/Build/v<version>/liquid-lyrics.js from package.json.
+`npm run build` creates the extension. Its postbuild hook runs prepare-marketplace.mjs, which generates manifest.json and Extension/Build/liquid-lyrics.js from package.json. The build also includes this version's entry from Extension/CHANGELOG.md, which the update notice shows after an update.
+
+## Build paths
+
+Marketplace keeps loading the exact file an install was made from. manifest.json points new installs at Extension/Build/loader.js, and every older published path (Extension/Build/v1.0.0 … v1.4.0) holds the same loader. The loader reads the version in manifest.json and loads that release's tagged Extension/Build/liquid-lyrics.js, falling back to the copy on master until the tag is pushed.
+
+Never move, rename or delete loader.js or the v<version> folders: installs made from them would stop loading. Each release replaces only Extension/Build/liquid-lyrics.js. CI checks that every published path still holds the loader.
 
 ## Checks and tests
 
@@ -25,15 +31,14 @@ Run one of these when preparing a release, not for every commit:
 | New compatible feature | `npm version minor --no-git-tag-version` | 1.1.0 |
 | Breaking change | `npm version major --no-git-tag-version` | 2.0.0 |
 
-These commands update package.json and package-lock.json, then invoke the build to regenerate the manifest and versioned extension. Do not edit generated version strings by hand.
+These commands update package.json and package-lock.json, then invoke the build to regenerate the manifest and the extension. Do not edit generated version strings by hand.
 
-README-only changes need no bump or tag. Commit and merge them normally. Several code changes can also accumulate before one release.
+README-only changes need no bump or tag. Commit and merge them normally. Several code changes can also accumulate before one release: a fix merged without a bump reaches users only with the next release, and CI fails a pull request that changes Extension/Build/liquid-lyrics.js without a version bump.
 
 ## Example: release 1.1.0
 
 1. Finish and verify the changes on a branch.
-2. From 1.0.0, run `npm version minor --no-git-tag-version`.
-3. Add the newest entry to [Extension/CHANGELOG.md](../Extension/CHANGELOG.md), using the actual release date:
+2. Add the newest entry to [Extension/CHANGELOG.md](../Extension/CHANGELOG.md), using the actual release date:
 
    ```md
    ## [1.1.0] - YYYY-MM-DD
@@ -41,7 +46,9 @@ README-only changes need no bump or tag. Commit and merge them normally. Several
    - Describe the feature included in this release.
    ```
 
-4. Commit the changes, package metadata, changelog, manifest and generated versioned build. Push and merge after CI passes.
+   Write it before bumping: the build includes it for the update notice. If you change it afterwards, run `npm run build` again.
+3. From 1.0.0, run `npm version minor --no-git-tag-version`.
+4. Commit the changes, package metadata, changelog, manifest and generated build. Push and merge after CI passes. Marketplace users get the release at their next Spotify start after the merge.
 5. Update master, check that the intended release is merged and the checkout is clean, then tag and push:
 
    ```sh
@@ -55,8 +62,8 @@ Use the tag for the version you are releasing. The initial 1.0.0 release is alre
 
 ## What Actions does
 
-Ordinary pushes run CI without publishing. A stable vX.Y.Z tag push starts the release workflow. It requires the tagged commit on master, matching package/lock/manifest versions, and the newest nonempty changelog entry. It then type-checks, runs the source audit, builds, confirms the committed build matches a fresh build of the tagged source, runs the lyrics and renderer browser tests, and publishes the extension with those notes and liquid-lyrics.js attached. No AI writes the notes or chooses the version.
+Ordinary pushes run CI without publishing. A stable vX.Y.Z tag push starts the release workflow. It requires the tagged commit on master, matching package/lock/manifest versions, and the newest nonempty changelog entry. It then type-checks, runs the source audit, builds, confirms the committed build matches a fresh build of the tagged source, runs the lyrics and renderer browser tests, and publishes the extension with those notes and liquid-lyrics.js attached, then asks jsDelivr to refresh manifest.json and the release file. No AI writes the notes or chooses the version.
 
-prepare-release.mjs validates this metadata during regular CI too. Tagging v1.1.0 while package.json still says 1.0.0 stops before publication. Changing src/ after building the release commit also stops it: rebuild and commit the build before tagging. CI cannot infer that you intended a new release; you choose when to bump and tag.
+prepare-release.mjs validates this metadata during regular CI too. Tagging v1.1.0 while package.json still says 1.0.0 stops before publication. Changing src/ or the changelog entry after building the release commit also stops it: rebuild and commit the build before tagging. CI cannot infer that you intended a new release; you choose when to bump and tag.
 
 Check the Actions run and release asset after publishing. Do not reuse an existing published tag for new changes.
