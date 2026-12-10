@@ -6,12 +6,14 @@ import { createLyricsController, initPlayerListener } from './player/listener';
 import { fetchSpotifySongwriters } from './player/credits';
 import { LyricsView } from './renderer/lyrics-view';
 import { MARKED_INSTRUMENTAL_SOURCE, setMarkedInstrumental } from './storage/instrumental-marks';
+import { needsUpdateNotice, usedBefore } from './storage/seen-version';
+import { showUpdateNotice } from './renderer/update-notice';
 import type { LyricsResult } from './types/types';
 
 declare global {
   interface Window {
     refetchLyrics?: () => Promise<LyricsResult | null>;
-    LiquidLyrics?: { version: string; cleanUp(): Promise<CopyReport> };
+    LiquidLyrics?: { version: string; cleanUp(): Promise<CopyReport>; whatsNew(): () => void };
   }
 }
 
@@ -31,6 +33,8 @@ async function main() {
   // The release build injects its CSS after the call that starts this function. Yielding once lets
   // that run first, so a copy that stops below can still remove its own styles.
   await Promise.resolve();
+  // Checked before anything requests lyrics, which creates the cache database on a fresh install.
+  const earlierUse = usedBefore();
   while (!globalThis.Spicetify?.showNotification || !globalThis.Spicetify?.Player?.data ||
     (!globalThis.Spicetify.Playbar?.Button && !globalThis.Spicetify.Topbar?.Button)) {
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -78,7 +82,8 @@ async function main() {
     return report;
   };
   // Available in every build, so a copy the automatic check missed can be removed from DevTools.
-  const exposeCleanUp = () => { window.LiquidLyrics = { version, cleanUp }; };
+  const whatsNew = () => showUpdateNotice(version, __LIQUID_LYRICS_CHANGES__);
+  const exposeCleanUp = () => { window.LiquidLyrics = { version, cleanUp, whatsNew }; };
 
   const yieldToLegacyCopy = () => {
     dispose();
@@ -104,6 +109,12 @@ async function main() {
   scheduleCheck(false);
   const events = new AbortController();
   teardown.push(() => events.abort());
+  // A dev build carries the version still being built, which would mark it seen before release.
+  if (!isDev) {
+    void needsUpdateNotice(version, earlierUse).then(updated => {
+      if (updated && !events.signal.aborted) teardown.push(whatsNew());
+    });
+  }
 
   const BASE_ROUTE = '/liquid-lyrics';
   let playbarBtn: Spicetify.Button | null = null;

@@ -24,8 +24,10 @@ const out = resolve('logs/renderer-tests');
 await mkdir(out, { recursive: true });
 await build({ entryPoints: ['tests/renderer-adapter.test.ts'], bundle: true, platform: 'node', outfile: resolve(out, 'adapter-tests.cjs') });
 await import(pathToFileURL(resolve(out, 'adapter-tests.cjs')).href);
+const UPDATE_CHANGES = ['Every install runs the newest release.', 'Long forward seeks land on their line.'];
 const buildDefine = version => ({ 'process.env.NODE_ENV': '"production"',
-  __LIQUID_LYRICS_VERSION__: JSON.stringify(version), __LIQUID_LYRICS_CSS_ID__: JSON.stringify(`ll-test-${version}`) });
+  __LIQUID_LYRICS_VERSION__: JSON.stringify(version), __LIQUID_LYRICS_CSS_ID__: JSON.stringify(`ll-test-${version}`),
+  __LIQUID_LYRICS_CHANGES__: JSON.stringify(UPDATE_CHANGES) });
 await build({ entryPoints: { harness: resolve('tests/renderer-browser.ts'), 'app-harness': resolve('tests/renderer-app.ts') }, bundle: true, outdir: out,
   format: 'iife', platform: 'browser', define: buildDefine('1.0.0') });
 // Stand-ins for other installed releases booting in the same page.
@@ -1295,6 +1297,10 @@ try {
   await evaluate('document.exitFullscreen()');
   await wait(200); await until(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`),true,'browser exit restores main view');
+  // The app checks below are not about the update notice, which would cover them and take Escape.
+  // A seen version above every test build keeps it away until its own checks.
+  const seenVersion = "localStorage.getItem('liquid-lyrics:seen-version')";
+  await evaluate("localStorage.setItem('liquid-lyrics:seen-version', '99.0.0')");
   for (const mode of ['?modern', '?legacy', '?detached']) {
     await command('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/app${mode}` });
     await until('!!globalThis.Spicetify?.Player?.data && !!window.appFixture');
@@ -1483,6 +1489,37 @@ try {
   await command('Page.navigate', { url: appUrl });
   await until(`${cleanVersion} === '1.0.0'`);
   await expectInstalls([installKey('1.3.0')], 'an only install is never removed, even from an older release path');
+
+  // The update notice shows after an update: from an older seen version, or from 1.4.0 and older, which
+  // stored none but left the copy check's key. It stays unseen until closed or its countdown ends.
+  const notice = '.ll-update-backdrop';
+  const startApp = async setup => {
+    await evaluate(setup);
+    await command('Page.navigate', { url: appUrl });
+    await until("document.querySelectorAll('.ll-toggle').length === 1 && !!globalThis.Spicetify?.Player?.data");
+  };
+  await startApp("localStorage.setItem('liquid-lyrics:seen-version', '0.9.0')");
+  await until(`!!document.querySelector('${notice}')`);
+  assert.deepEqual(JSON.parse(await evaluate(`JSON.stringify([...document.querySelectorAll('.ll-update-notice h2, .ll-update-notice-version, .ll-update-notice li')].map(node => node.textContent))`)),
+    ['Liquid Lyrics updated', 'Version 1.0.0', ...UPDATE_CHANGES], 'update notice names the version and this release\'s changes');
+  assert.equal(await evaluate(seenVersion), '0.9.0', 'an update stays unseen while its notice is open');
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.ll-update-ring')).animationName"), 'll-update-countdown', 'close button counts down');
+  await evaluate("document.querySelector('.ll-update-done').click()");
+  assert.equal(await evaluate(`document.querySelector('${notice}')`), null, 'Close removes the update notice');
+  assert.equal(await evaluate(seenVersion), '1.0.0', 'closing marks the update seen');
+  await startApp('');
+  await wait(300);
+  assert.equal(await evaluate(`document.querySelector('${notice}')`), null, 'a seen update does not show again');
+  await startApp("localStorage.removeItem('liquid-lyrics:seen-version'); localStorage.setItem('liquid-lyrics:clean-version', '1.0.0')");
+  await until(`!!document.querySelector('${notice}')`);
+  assert.equal(await evaluate(seenVersion), null, 'an update from a release that stored no version shows the notice');
+  await startApp('');
+  await until(`!!document.querySelector('${notice}')`, 40);
+  assert.equal(await evaluate(`!!document.querySelector('${notice}')`), true, 'a notice left open when Spotify closed shows again next start');
+  await evaluate("document.head.append(Object.assign(document.createElement('style'), { textContent: '.ll-update-ring { animation-duration: 150ms !important; }' }))");
+  await until(`!document.querySelector('${notice}')`);
+  assert.equal(await evaluate(seenVersion), '1.0.0', 'the countdown closes the notice and marks it seen');
+  await evaluate("localStorage.setItem('liquid-lyrics:seen-version', '99.0.0')");
 
   // Marketplace treats each release path as a separate install, so several copies can boot in one page.
   await command('Page.navigate', { url: appUrl });

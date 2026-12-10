@@ -26,7 +26,8 @@
 .ll-fullscreen-top-right-capsule,
 .ll-fullscreen-transport button,
 .ll-track-actions > button,
-.ll-track-menu {
+.ll-track-menu,
+.ll-update-notice {
   --ll-glass-filter: saturate(140%) blur(calc(20px * var(--ll-fullscreen-scale, 1))) brightness(1.05) var(--ll-lens, );
   --ll-glass-bg: radial-gradient(circle at var(--ll-px, 50%) var(--ll-py, 0%), rgb(255 255 255 / calc(var(--ll-glow) * 7% + var(--ll-touch) * 14%)), transparent 65%),
                  linear-gradient(180deg, rgb(255 255 255 / 25%), rgb(255 255 255 / 11%));
@@ -239,6 +240,133 @@
   /* A still hairline instead of the pointer-lit rim: a moving highlight around text reads as noise. */
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%), var(--ll-glass-shadow), 0 16px 36px rgb(0 0 0 / 28%);
   animation: ll-track-menu-open 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+/* Shown once after an update, centred over whichever Spotify page is open, so it covers no single
+   panel. Same text glass as the track menu; only the list scrolls, so the actions stay in view. */
+.ll-update-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10001;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(0 0 0 / 40%);
+  animation: ll-update-fade 200ms ease-out;
+}
+.ll-update-notice {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(460px, 100%);
+  max-height: min(560px, 100%);
+  box-sizing: border-box;
+  padding: 22px 22px 16px;
+  border-radius: 20px;
+  color: #fff;
+  font-size: 13px;
+  line-height: 1.45;
+  --ll-glass-filter: saturate(140%) blur(28px) brightness(0.9) var(--ll-lens, );
+  background: linear-gradient(180deg, rgb(255 255 255 / 9%), rgb(255 255 255 / 3%)), rgb(24 24 28 / 72%);
+  backdrop-filter: var(--ll-glass-filter);
+  -webkit-backdrop-filter: var(--ll-glass-filter);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%), var(--ll-glass-shadow), 0 16px 36px rgb(0 0 0 / 28%);
+  animation: ll-update-open 260ms cubic-bezier(0.2, 0, 0, 1);
+}
+.ll-update-notice h2 {
+  margin: 0;
+  padding-right: 40px;
+  font-size: 18px;
+  font-weight: 700;
+}
+.ll-update-notice-version {
+  margin: 2px 0 0;
+  color: rgb(255 255 255 / 64%);
+}
+/* Spotify's reset strips list markers, so they are set here. */
+.ll-update-notice ul {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 14px 0 0;
+  padding: 0 4px 0 20px;
+  list-style: disc outside;
+}
+.ll-update-notice li { display: list-item; }
+.ll-update-notice li::marker { color: rgb(255 255 255 / 50%); }
+.ll-update-notice li + li { margin-top: 8px; }
+.ll-update-notice-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 16px;
+}
+.ll-update-notice a {
+  color: rgb(255 255 255 / 78%);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ll-update-notice a:hover { color: #fff; }
+.ll-update-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 10%);
+  color: #fff;
+  cursor: pointer;
+  transition: background 160ms ease;
+}
+.ll-update-close:hover { background: rgb(255 255 255 / 20%); }
+.ll-update-close svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.ll-update-ring-track { stroke: rgb(255 255 255 / 16%); }
+/* Empties clockwise from the top over the countdown; app code closes the sheet when it ends. */
+.ll-update-ring {
+  stroke: rgb(255 255 255 / 85%);
+  stroke-dasharray: 100;
+  transform: rotate(-90deg);
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: ll-update-countdown 5s linear forwards;
+}
+.ll-update-notice:hover .ll-update-ring,
+.ll-update-paused .ll-update-ring { animation-play-state: paused; }
+.ll-update-cross { stroke: currentColor; }
+.ll-update-done {
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 16%);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 160ms ease;
+}
+.ll-update-done:hover { background: rgb(255 255 255 / 24%); }
+.ll-update-notice :is(a, button):focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+@keyframes ll-update-countdown {
+  to { stroke-dashoffset: -100; }
+}
+@keyframes ll-update-fade {
+  from { opacity: 0; }
+}
+@keyframes ll-update-open {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
 }
 @keyframes ll-track-menu-open {
   from { opacity: 0; translate: 0 calc(4px * var(--ll-fullscreen-scale, 1)); }
