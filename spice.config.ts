@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "@spicemod/creator";
 import { name, version } from "./package.json";
 
@@ -24,9 +25,19 @@ const AMLL_CONSOLE_PURE = AMLL_CONSOLE_METHODS.map((method) => `console.${method
 
 // Each build gets its own style element, so a second copy loading cannot overwrite the running copy's CSS.
 const cssId = `liquid-lyrics-styles-${version}${isDev ? "-dev" : ""}`;
+// This version's changelog entry ships inside the build, so the update notice needs no request.
+// Builds run from the repository root; a version without an entry yet (during development) has no list.
+const changelogEntry = readFileSync("Extension/CHANGELOG.md", "utf8")
+  .split(/^## /m)
+  .find((section) => section.startsWith(`[${version}]`));
+const changes = (changelogEntry ?? "")
+  .split(/\r?\n/)
+  .filter((line) => line.startsWith("- "))
+  .map((line) => line.slice(2).trim());
 const BUILD_DEFINE = {
   __LIQUID_LYRICS_VERSION__: JSON.stringify(version),
   __LIQUID_LYRICS_CSS_ID__: JSON.stringify(cssId),
+  __LIQUID_LYRICS_CHANGES__: JSON.stringify(changes),
 };
 
 export default defineConfig({

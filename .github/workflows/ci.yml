@@ -27,6 +27,17 @@ jobs:
           cache: npm
       - name: Check release metadata
         run: node scripts/prepare-release.mjs
+      # Every install loads this file from master, so a merge that changes it ships to everyone.
+      - name: Check the release file changes only with a version bump
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_BASE_REF"
+          git diff --quiet FETCH_HEAD -- Extension/Build/liquid-lyrics.js && exit 0
+          base=$(git show FETCH_HEAD:package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')
+          if [ "$base" = "$(node -p 'require("./package.json").version')" ]; then
+            echo '::error file=Extension/Build/liquid-lyrics.js::This file ships to every install on merge. Rebuild it only in a release, with a version bump.'
+            exit 1
+          fi
       - run: npm ci
       - name: Typecheck source and tests
         run: |
