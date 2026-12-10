@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.4.1] - 2026-12-10
+
+- Every Marketplace install now runs the newest Liquid Lyrics, whichever version it was installed from, so nobody gets stuck on an old release.
+- Land long forward seeks on the new line without scrolling past it.
+- Show what changed after an update, in a glass card that closes by itself after 5 seconds.
+
 ## [1.4.0] - 2026-12-07
 
 - Mark a track as instrumental from the full-screen track menu when no lyrics are found; marked tracks skip the lyrics search until you unmark them.
