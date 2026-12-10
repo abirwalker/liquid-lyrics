@@ -214,7 +214,7 @@ try {
   await until(`document.querySelector('.ll-background').dataset.ready === 'true'`);
   assert.equal(await evaluate("document.querySelector('.ll-background').dataset.ready"), 'true',
     'background shows after closing and reopening during a cover load');
-  // A long backward seek lands on its line without passing it; long forward seeks keep their bounce.
+  // Long seeks land on their line without passing it, in either direction.
   const seekOvershoot = async (line, progress) => {
     const path = await evaluate(`new Promise(done => {
       const spring = fixture.view.player.currentLyricGroups[${line}].posY;
@@ -235,7 +235,15 @@ try {
   const backwardOvershoot = await seekOvershoot(1, 4100);
   assert.ok(backwardOvershoot < 1, `long backward seek does not overshoot its line: ${backwardOvershoot.toFixed(1)}px`);
   const forwardOvershoot = await seekOvershoot(7, 28100);
-  assert.ok(forwardOvershoot > 1, `long forward seek keeps its bounce: ${forwardOvershoot.toFixed(1)}px`);
+  assert.ok(forwardOvershoot < 1, `long forward seek does not overshoot its line: ${forwardOvershoot.toFixed(1)}px`);
+  // Across a whole song, a 5% bounce would be several lines.
+  await evaluate(`fixture.view.setLyrics({ source: 'synthetic browser fixture', instrumental: false,
+    lines: Array.from({ length: 60 }, (_, i) => ({ text: 'Line number ' + i, timing: 'line', startMs: i * 4000,
+      endMs: (i + 1) * 4000, agent: null, segments: [{ text: 'Line number ' + i, startMs: null, endMs: null, role: null }] })) });
+    fixture.setProgress(4100)`);
+  await wait(1500);
+  const songSeekOvershoot = await seekOvershoot(55, 220100);
+  assert.ok(songSeekOvershoot < 1, `seek across the song does not overshoot its line: ${songSeekOvershoot.toFixed(1)}px`);
   const spotifyInterludeRows = await evaluate("fixture.spotifyInterludeFixture().lines.map(line => line.text)");
   assert.deepEqual(spotifyInterludeRows, ['First line', 'Next line']);
   await evaluate('fixture.setProgress(6000); fixture.setAutoAdvance(true); fixture.view.setLyrics(fixture.spotifyInterludeFixture())');
