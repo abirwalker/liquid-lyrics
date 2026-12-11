@@ -359,6 +359,17 @@ class CreditsLyricPlayer extends DomLyricPlayer {
         }
       };
     }
+    // Temporary, until amll-dev/applemusic-like-lyrics#656 is merged or rejected: AMLL 0.7.2 can end the
+    // interlude dots mid-fade without drawing them hidden (cancelFadeOut sets idle, so hidePerformance
+    // skips the hide), freezing them over the lyrics. Remove once an AMLL release includes the fix.
+    const dots = (this as any).interludeDots;
+    if (typeof dots?.hidePerformance === 'function' && typeof dots.render === 'function') {
+      const hide = dots.hidePerformance.bind(dots);
+      dots.hidePerformance = () => {
+        hide();
+        dots.render({ isActive: false, dotOpacities: [0, 0, 0], scale: 1, opacity: 0 }, dots.left, dots.posY.getCurrentPosition());
+      };
+    }
     const layoutCalc = (this as any).layoutCalculator;
     if (layoutCalc) {
       if (layoutCalc.setLineHeight) {
@@ -484,6 +495,7 @@ export class LyricsView {
   private requestedOpen = false;
   private lastPlaying: boolean | null = null;
   private lastProgress: number | null = null;
+  private pendingSeek: { time: number; at: number } | null = null;
   private lines: LyricLine[] = [];
   private finalLyricStart: number | null = null;
   private creditsReadable = false;
@@ -600,6 +612,7 @@ export class LyricsView {
     this.updateCreditFocus(time);
     this.updateTimedBacking(time);
     this.lastProgress = time;
+    this.pendingSeek = { time, at: performance.now() };
   }
 
   private getProgress() {
@@ -683,6 +696,7 @@ export class LyricsView {
     this.player.update(0);
     this.lastPlaying = null;
     this.lastProgress = progress;
+    this.pendingSeek = null;
     this.wakeLoop();
   }
 
@@ -1126,6 +1140,7 @@ export class LyricsView {
     this.lastFrameTime = performance.now();
     this.lastPlaying = null;
     this.lastProgress = null;
+    this.pendingSeek = null;
     if (this.animFrameId === null && this.idleTimer === null) this.animFrameId = requestAnimationFrame(this.onFrame);
   }
 
@@ -1214,6 +1229,14 @@ export class LyricsView {
     }
     if (this.mountFrame !== null && this.lines.length > 0) return true;
     let progress = this.getProgress();
+    // Spotify reports the old position for a moment after our own seek; reading it as another seek
+    // jumps the lyrics back and forth. Hold the target until Spotify catches up.
+    if (this.pendingSeek) {
+      const elapsed = performance.now() - this.pendingSeek.at;
+      const expected = this.pendingSeek.time + (playing ? elapsed : 0);
+      if (Math.abs(progress - expected) < 1000 || elapsed > 1000) this.pendingSeek = null;
+      else progress = Math.round(expected);
+    }
     const seeking = this.lastProgress === null || Math.abs(progress - this.lastProgress) > 1000;
     if (playing && !seeking && this.lastProgress !== null && progress < this.lastProgress && this.lastProgress - progress < 200) {
       progress = this.lastProgress;

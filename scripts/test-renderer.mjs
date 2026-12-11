@@ -442,6 +442,40 @@ try {
   assert.equal(await evaluate('fixture.seeks.at(-1)'), 0, 'line click seeks');
   await evaluate("document.querySelector('.ll-player').dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowDown',bubbles:true}))");
   assert.equal(await evaluate('fixture.seeks.at(-1)'), 4000, 'keyboard seeks');
+  // Spotify reports the old position for a moment after a seek. A line seek out of an intro must
+  // not jump back to it, and the intro dots must not be left on screen.
+  await evaluate(`fixture.view.setLyrics({ source: 'synthetic browser fixture', instrumental: false,
+    lines: Array.from({ length: 8 }, (_, i) => ({ text: 'Line number ' + i, timing: 'line', startMs: 10000 + i * 3000,
+      endMs: 12800 + i * 3000, agent: null, segments: [{ text: 'Line number ' + i, startMs: null, endMs: null, role: null }] })) });
+    fixture.setPlaying(true); fixture.setAutoAdvance(true); fixture.setProgress(2000)`);
+  await until("fixture.view.player.interludeDots.phase === 'performing' && getComputedStyle(fixture.view.player.interludeDots.getElement()).opacity > 0.5", 100);
+  const staleSeek = await evaluate(`(async () => {
+    const player = fixture.view.player, times = [], setTime = player.setCurrentTime.bind(player);
+    player.setCurrentTime = (time, seek) => { times.push(time); return setTime(time, seek); };
+    fixture.setSeekLag(200);
+    document.querySelector('.ll-player').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await new Promise(r => setTimeout(r, 1500));
+    fixture.setSeekLag(0);
+    player.setCurrentTime = setTime;
+    const dots = player.interludeDots;
+    return { target: fixture.seeks.at(-1), times, phase: dots.phase, opacity: Number(getComputedStyle(dots.getElement()).opacity) };
+  })()`);
+  assert.equal(staleSeek.target, 10000, 'keyboard seek leaves the intro');
+  assert.ok(staleSeek.times.every(time => time >= 9000), `line seek does not jump back to the old position: ${staleSeek.times.slice(0, 6)}`);
+  assert.ok(staleSeek.phase === 'idle' && staleSeek.opacity === 0, `intro dots are hidden after the seek: ${staleSeek.phase} ${staleSeek.opacity}`);
+  // An old position landing just before the intro ends restarts the dots mid-fade with no time left;
+  // AMLL then marks them idle without hiding them.
+  await evaluate('fixture.setProgress(2000)');
+  await until("fixture.view.player.interludeDots.phase === 'performing' && getComputedStyle(fixture.view.player.interludeDots.getElement()).opacity > 0.5", 100);
+  await evaluate('fixture.setProgress(16100)');
+  await wait(60);
+  await evaluate('fixture.setProgress(9700)');
+  await wait(80);
+  await evaluate('fixture.setProgress(16300)');
+  await wait(1000);
+  const lateDots = await evaluate("(() => { const dots = fixture.view.player.interludeDots; return { phase: dots.phase, opacity: Number(getComputedStyle(dots.getElement()).opacity) }; })()");
+  assert.ok(lateDots.phase === 'idle' && lateDots.opacity === 0, `intro dots hide after a late old position: ${lateDots.phase} ${lateDots.opacity}`);
+  await evaluate('fixture.setAutoAdvance(false)');
   await evaluate("fixture.view.setLyrics(fixture.fixture('none'))");
   assert.equal(await evaluate("document.querySelectorAll('.ll-plain-lyrics > p').length"), 8);
   await evaluate(`document.querySelector('.ll-plain-lyrics > p').dataset.creditFixture = 'plain';
