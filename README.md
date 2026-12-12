@@ -7,12 +7,12 @@ A Spicetify extension that brings an Apple Music-inspired lyrics view into Spoti
 
 <table>
   <tr>
-    <td width="50%"><a href="VIDEO_LINK_1"><img src="docs/clip-open.jpg" alt="Opening Liquid Lyrics on Cruel World"></a><br><a href="VIDEO_LINK_1">Opening the lyrics view</a></td>
-    <td width="50%"><a href="VIDEO_LINK_2"><img src="docs/clip-main-view.jpg" alt="Main view on I Know the End"></a><br><a href="VIDEO_LINK_2">Main view</a></td>
+    <td width="50%"><a href="https://github.com/user-attachments/assets/d41680da-428a-46f8-881b-c224f0702f21"><img src="docs/clip-open.jpg" alt="Opening Liquid Lyrics on Cruel World"></a><br><a href="https://github.com/user-attachments/assets/d41680da-428a-46f8-881b-c224f0702f21">Opening the lyrics view</a></td>
+    <td width="50%"><a href="https://github.com/user-attachments/assets/6c4aa6b7-758c-4c71-b0c4-1e6f93ce60c4"><img src="docs/clip-main-view.jpg" alt="Main view on I Know the End"></a><br><a href="https://github.com/user-attachments/assets/6c4aa6b7-758c-4c71-b0c4-1e6f93ce60c4">Main view</a></td>
   </tr>
   <tr>
-    <td width="50%"><a href="VIDEO_LINK_3"><img src="docs/clip-full-screen-wolves.jpg" alt="Full screen on Wolves"></a><br><a href="VIDEO_LINK_3">Full screen</a></td>
-    <td width="50%"><a href="VIDEO_LINK_4"><img src="docs/clip-full-screen-cyberpunk.jpg" alt="Full screen on Cyberpunk"></a><br><a href="VIDEO_LINK_4">Full screen, another song</a></td>
+    <td width="50%"><a href="https://github.com/user-attachments/assets/06d245a7-9a37-4a62-af37-4d04c5ac2712"><img src="docs/clip-full-screen-wolves.jpg" alt="Full screen on Wolves"></a><br><a href="https://github.com/user-attachments/assets/06d245a7-9a37-4a62-af37-4d04c5ac2712">Full screen</a></td>
+    <td width="50%"><a href="https://github.com/user-attachments/assets/592000f7-a9f7-4102-b60f-a233f9528270"><img src="docs/clip-full-screen-cyberpunk.jpg" alt="Full screen on Cyberpunk"></a><br><a href="https://github.com/user-attachments/assets/592000f7-a9f7-4102-b60f-a233f9528270">Full screen, another song</a></td>
   </tr>
 </table>
 
