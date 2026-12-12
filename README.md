@@ -2,6 +2,7 @@
 
 A Spicetify extension that brings an Apple Music-inspired lyrics view into Spotify's main panel with word-by-word highlighting and a dynamic animated background.
 
+<p align="center"><img src="docs/preview.webp" width="480" alt="Liquid Lyrics highlighting the lyrics of Yellow word by word"></p>
 
 ## Preview
 
@@ -16,18 +17,54 @@ A Spicetify extension that brings an Apple Music-inspired lyrics view into Spoti
   </tr>
 </table>
 
-## Requirements
-
-- [Spotify desktop with Spicetify installed](https://spicetify.app/docs/getting-started)
-- Node.js, if you're building from source
-
 ## Installation
 
-### Spicetify Marketplace
+Liquid Lyrics runs in the Spotify desktop app through [Spicetify](https://spicetify.app), on both Free and Premium accounts.
 
-Open [Marketplace](https://github.com/spicetify/marketplace) in Spotify, search for **Liquid Lyrics**, and click **Install**.
+1. **Install Spicetify.**
 
-### GitHub Release
+   <details>
+   <summary>Show the commands</summary>
+
+   Windows (PowerShell):
+
+   ```powershell
+   iwr -useb https://raw.githubusercontent.com/spicetify/cli/main/install.ps1 | iex
+   ```
+
+   macOS / Linux:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/spicetify/cli/main/install.sh | sh
+   ```
+
+   </details>
+
+   Spicetify can't modify the Snap version of Spotify on Linux. See the [Spicetify guide](https://spicetify.app/docs/getting-started) for other setups.
+
+2. **Check for Marketplace.** Look for the Marketplace button in Spotify. If it's missing, install it:
+
+   <details>
+   <summary>Show the commands</summary>
+
+   Windows (PowerShell):
+
+   ```powershell
+   iwr -useb https://raw.githubusercontent.com/spicetify/marketplace/main/resources/install.ps1 | iex
+   ```
+
+   macOS / Linux:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/spicetify/marketplace/main/resources/install.sh | sh
+   ```
+
+   </details>
+
+3. **Install Liquid Lyrics.** Open Marketplace, search for **Liquid Lyrics** (click **Load More** if it doesn't show up), and click **Install**.
+
+<details>
+<summary><strong>Install from a file</strong></summary>
 
 Download `liquid-lyrics.js` from the [latest release](https://github.com/abirwalker/liquid-lyrics/releases/latest) and place it in your Extensions folder:
 
@@ -43,7 +80,14 @@ spicetify config extensions liquid-lyrics.js
 spicetify apply
 ```
 
-### Build from source
+A file install doesn't update itself. To update, download the new release and replace the file.
+
+</details>
+
+<details>
+<summary><strong>Build from source</strong></summary>
+
+You'll need Node.js.
 
 ```sh
 git clone https://github.com/abirwalker/liquid-lyrics.git
@@ -52,15 +96,34 @@ npm ci
 npm run build
 ```
 
-The build creates `dist/liquid-lyrics.js`. If it hasn't already been copied into your Extensions folder, copy it to the path above, then run the two `spicetify` commands above.
+The build writes `dist/liquid-lyrics.js`. Copy it to your Extensions folder if the build didn't, then run the two `spicetify` commands from "Install from a file".
+
+</details>
 
 ## Using it
 
-The Liquid Lyrics icon takes the place of Spotify's usual lyrics button in the player controls. Click it to open the lyric view, or press `Ctrl+Alt+L` (`Cmd+Alt+L` on macOS). Press `Escape` to return to Spotify.
+The Liquid Lyrics icon replaces Spotify's lyrics button in the player controls. Click it or press `Ctrl+Alt+L` (`Cmd+Alt+L` on macOS) to open the lyrics view, and press `Escape` to go back to Spotify.
 
-You can also open Liquid Lyrics from Spotify's full-screen button, featuring synced lyrics alongside album artwork and integrated playback controls.
+Spotify's full-screen button opens the full-screen view.
 
 ![Liquid Lyrics button in Spotify's player controls](docs/player-button.png)
+
+## Troubleshooting
+
+**Liquid Lyrics disappeared after a Spotify update.** Spotify updates undo Spicetify's changes. Run `spicetify update`, then `spicetify apply`, and if that doesn't bring it back, `spicetify backup apply`.
+
+**Lyrics are missing, wrong or out of sync.** Singles, album versions and remasters can have different lyrics or timing, so try another release of the same song. If it's still wrong, [open an issue](https://github.com/abirwalker/liquid-lyrics/issues) with the song's Spotify link.
+
+## Uninstalling
+
+In Marketplace, go to the **Installed** tab, open Liquid Lyrics and click **Remove**. For a file install, run:
+
+```sh
+spicetify config extensions liquid-lyrics.js-
+spicetify apply
+```
+
+Then delete `liquid-lyrics.js` from your Extensions folder.
 
 ## Where lyrics come from
 
@@ -79,3 +142,5 @@ The lyric player and animated background use [AMLL Core](https://github.com/amll
 Copyright (C) 2026 abirwalker. Liquid Lyrics is licensed under [AGPL-3.0-only](LICENSE), matching AMLL Core's license. It is provided without warranty.
 
 This license covers the extension's code. Third-party dependencies retain their own licenses; lyric content and access to provider services are governed separately by their respective rights and terms.
+
+Liquid Lyrics isn't affiliated with or endorsed by Spotify. Spotify is a trademark of Spotify AB.
