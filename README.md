@@ -7,12 +7,12 @@ A Spicetify extension that brings an Apple Music-inspired lyrics view into Spoti
 
 <table>
   <tr>
-    <td width="50%"><a href="VIDEO_LINK_1"><img src="docs/clip-open.jpg" alt="Opening Liquid Lyrics on Cruel World"></a><br>Opening the lyrics view</td>
-    <td width="50%"><a href="VIDEO_LINK_2"><img src="docs/clip-main-view.jpg" alt="Main view on I Know the End"></a><br>Main view</td>
+    <td width="50%"><a href="VIDEO_LINK_1"><img src="docs/clip-open.jpg" alt="Opening Liquid Lyrics on Cruel World"></a><br><a href="VIDEO_LINK_1">Opening the lyrics view</a></td>
+    <td width="50%"><a href="VIDEO_LINK_2"><img src="docs/clip-main-view.jpg" alt="Main view on I Know the End"></a><br><a href="VIDEO_LINK_2">Main view</a></td>
   </tr>
   <tr>
-    <td width="50%"><a href="VIDEO_LINK_3"><img src="docs/clip-full-screen-wolves.jpg" alt="Full screen on Wolves"></a><br>Full screen</td>
-    <td width="50%"><a href="VIDEO_LINK_4"><img src="docs/clip-full-screen-cyberpunk.jpg" alt="Full screen on Cyberpunk"></a><br>Full screen, another song</td>
+    <td width="50%"><a href="VIDEO_LINK_3"><img src="docs/clip-full-screen-wolves.jpg" alt="Full screen on Wolves"></a><br><a href="VIDEO_LINK_3">Full screen</a></td>
+    <td width="50%"><a href="VIDEO_LINK_4"><img src="docs/clip-full-screen-cyberpunk.jpg" alt="Full screen on Cyberpunk"></a><br><a href="VIDEO_LINK_4">Full screen, another song</a></td>
   </tr>
 </table>
 
