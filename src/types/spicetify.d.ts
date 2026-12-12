@@ -70,6 +70,7 @@ declare namespace Spicetify {
     Player: PlayerAPI;
     showNotification(message: string, isError?: boolean, msTimeout?: number): void;
     Platform?: {
+      version?: string;
       History?: HistoryAPI;
       RequestBuilder?: {
         getInstance?(): Spicetify.RequestBuilderAPI;
@@ -85,6 +86,9 @@ declare namespace Spicetify {
         element: HTMLDivElement;
         button: HTMLButtonElement;
       };
+    };
+    Menu?: {
+      Item: new (name: string, isEnabled: boolean, onClick: () => void, icon?: string) => { register(): void; deregister(): void };
     };
     Tippy?: (element: Element, options: Record<string, unknown>) => unknown;
     PopupModal?: { display(options: { title: string; content: Element | string; isLarge?: boolean }): void; hide(): void };

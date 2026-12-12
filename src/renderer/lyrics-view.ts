@@ -434,6 +434,12 @@ class CreditsLyricPlayer extends DomLyricPlayer {
   }
 }
 
+export interface LyricsViewCallbacks {
+  onClose: () => void;
+  onVisibilityChange: (visible: boolean) => void;
+  onOpenSettings: () => void;
+}
+
 export class LyricsView {
   private overlay: HTMLElement;
   private fullscreen = false;
@@ -478,9 +484,9 @@ export class LyricsView {
   private hiddenSiblings = new Map<HTMLElement, string>();
   private hostObserver = new MutationObserver(() => this.hideHostContent());
   private savedScrollTop = 0;
-  private callbacks: { onClose: () => void; onVisibilityChange: (visible: boolean) => void };
+  private callbacks: LyricsViewCallbacks;
 
-  constructor(callbacks: { onClose: () => void; onVisibilityChange: (visible: boolean) => void }) {
+  constructor(callbacks: LyricsViewCallbacks) {
     this.callbacks = callbacks;
     this.overlay = document.createElement('div');
     this.overlay.id = 'liquid-lyrics-overlay';
@@ -888,6 +894,7 @@ export class LyricsView {
     this.trackPanel.setFullscreen(true);
     this.fullscreenControls = new FullscreenControls(() => this.exitFullscreen());
     this.fullscreenControls.trackActions.instrumentalToggle = this.instrumentalToggle;
+    this.fullscreenControls.trackActions.openSettings = this.callbacks.onOpenSettings;
     this.trackPanel.element.append(this.fullscreenControls.element);
     this.overlay.append(this.fullscreenControls.exitButton, this.fullscreenControls.volume, this.fullscreenControls.trackActions.feedback);
     this.player.setReadingPosition(LYRIC_ALIGN_POSITION);
