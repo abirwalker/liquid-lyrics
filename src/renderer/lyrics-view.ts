@@ -3,6 +3,7 @@ import '@applemusic-like-lyrics/core/style.css';
 import './styles.css';
 import type { LyricsResult } from '../types/types';
 import { convertToAmllLines, type DisplayLyricLine } from './adapter';
+import { romanizationDisplay } from '../storage/romanization-setting';
 import { getSongwriters, isRecord } from '../types/types';
 import { TrackPanel } from './track-panel';
 import { FullscreenControls } from './fullscreen-controls';
@@ -638,7 +639,7 @@ export class LyricsView {
       return;
     }
 
-    const lines = convertToAmllLines(result);
+    const lines = convertToAmllLines(result, romanizationDisplay());
     if (lines.length === 0) {
       this.showStatus(getNoLyricsMessage());
       return;
@@ -667,6 +668,11 @@ export class LyricsView {
     this.lastPlaying = null;
     this.lastProgress = progress;
     this.wakeLoop();
+  }
+
+  /** Shows the current lyrics again after the romanization setting changes. */
+  public refreshRomanization() {
+    if (this.creditResult) this.setLyrics(this.creditResult);
   }
 
   private refreshBackingCues() {
@@ -729,6 +735,12 @@ export class LyricsView {
     provider.className = 'll-credits-source';
     provider.textContent = `Provided by ${PROVIDER_CREDITS.get(result.source) ?? result.source}`;
     footer.appendChild(provider);
+    if (result.romanization === 'apple' && romanizationDisplay()) {
+      const romanizer = document.createElement('p');
+      romanizer.className = 'll-credits-source';
+      romanizer.textContent = 'Romanization by Apple Music';
+      footer.appendChild(romanizer);
+    }
     return footer;
   }
 

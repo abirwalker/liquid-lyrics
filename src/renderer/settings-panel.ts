@@ -1,7 +1,11 @@
 import { defaultCache } from '../storage/cache';
 import { clearMarkedInstrumental, countMarkedInstrumental, isMarkedInstrumental } from '../storage/instrumental-marks';
 import { enableLLDebug, isDebugLogging } from '../utils/logger';
+import {
+  isRomanizationOn, isRomanizationSwapped, romanizationPosition, setRomanizationOn, setRomanizationPosition, setRomanizationSwapped,
+} from '../storage/romanization-setting';
 import { LiveGlass } from './live-glass';
+import { mountSheet } from './sheet-host';
 
 const CHANGELOG_URL = 'https://github.com/abirwalker/liquid-lyrics/blob/master/Extension/CHANGELOG.md';
 const ISSUES_URL = 'https://github.com/abirwalker/liquid-lyrics/issues';
@@ -16,6 +20,8 @@ export interface SettingsActions {
   /** Fetches the playing song's lyrics again, once its saved copy or mark is gone. */
   reloadLyrics(): void;
   showWhatsNew(): void;
+  /** Shows the current lyrics again with the new romanization setting. */
+  applyRomanization(): void;
 }
 
 let current: { sheet: HTMLElement; close: () => void } | null = null;
@@ -53,7 +59,9 @@ function settingRow(label: string, detail: string, control: HTMLElement) {
   text.append(name, note);
   // A button names itself and its row ("Clear, Saved lyrics"), and follows its text as it changes.
   control.id = `${id}-control`;
-  control.setAttribute('aria-labelledby', control.getAttribute('role') === 'switch' ? name.id : `${control.id} ${name.id}`);
+  // A switch or a button group is named by its row alone; a button also by its own text.
+  control.setAttribute('aria-labelledby', ['switch', 'group'].includes(control.getAttribute('role') ?? '')
+    ? name.id : `${control.id} ${name.id}`);
   control.setAttribute('aria-describedby', note.id);
   row.append(text, control);
   return { row, note };
@@ -114,17 +122,64 @@ function instrumentalRow(actions: SettingsActions): HTMLElement {
   return row;
 }
 
-function debugRow(): HTMLElement {
+function switchControl(isOn: () => boolean, setOn: (on: boolean) => void): HTMLButtonElement {
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.className = 'll-settings-switch';
   toggle.setAttribute('role', 'switch');
-  const show = () => toggle.setAttribute('aria-checked', String(isDebugLogging()));
+  const show = () => toggle.setAttribute('aria-checked', String(isOn()));
   show();
   toggle.addEventListener('click', () => {
-    enableLLDebug(!isDebugLogging());
+    setOn(!isOn());
     show();
   });
+  return toggle;
+}
+
+function romanizationRows(actions: SettingsActions): HTMLElement[] {
+  const positions = document.createElement('div');
+  positions.className = 'll-settings-segmented';
+  positions.setAttribute('role', 'group');
+  const options = ([['below', 'Below'], ['above', 'Above'], ['replace', 'Replace']] as const).map(([position, text]) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = text;
+    button.addEventListener('click', () => {
+      setRomanizationPosition(position);
+      sync();
+      actions.applyRomanization();
+    });
+    return { position, button };
+  });
+  positions.append(...options.map(option => option.button));
+  const swap = switchControl(isRomanizationSwapped, on => {
+    setRomanizationSwapped(on);
+    actions.applyRomanization();
+  });
+  const toggle = switchControl(isRomanizationOn, on => {
+    setRomanizationOn(on);
+    sync();
+    actions.applyRomanization();
+  });
+  const show = settingRow('Show romanization',
+    "See how Japanese, Korean and other non-Latin lyrics are pronounced, for songs whose lyrics come with Apple Music's romanization.", toggle);
+  const place = settingRow('Position', 'Where the romanization goes: under or over each word, or in place of the original lyrics.', positions);
+  const main = settingRow('Romanization as main lyrics', '', swap);
+  main.row.classList.add('ll-settings-subrow');
+  // Only the choices that apply are shown: Position needs romanization on, and swapping needs original lyrics.
+  function sync() {
+    const position = romanizationPosition();
+    for (const option of options) option.button.setAttribute('aria-pressed', String(position === option.position));
+    place.row.hidden = !isRomanizationOn();
+    main.row.hidden = place.row.hidden || position === 'replace';
+    main.note.textContent = `The romanization shows full size, with the original lyrics small ${position === 'above' ? 'over' : 'under'} each word.`;
+  }
+  sync();
+  return [show.row, place.row, main.row];
+}
+
+function debugRow(): HTMLElement {
+  const toggle = switchControl(isDebugLogging, enableLLDebug);
   return settingRow('Debug logging',
     "Writes details to Spotify's DevTools console. Turn it on when reporting a problem.", toggle).row;
 }
@@ -175,6 +230,7 @@ export function openSettings(actions: SettingsActions): void {
   body.className = 'll-settings-body';
   body.append(
     group('Lyrics', savedLyricsRow(actions), instrumentalRow(actions)),
+    group('Romanization', ...romanizationRows(actions)),
     group('About',
       settingRow("What's new", `Changes in version ${actions.version}`, whatsNew).row,
       debugRow()),
@@ -223,12 +279,12 @@ export function openSettings(actions: SettingsActions): void {
     current = null;
     glass.dispose();
     document.removeEventListener('keydown', onKey, true);
-    backdrop.remove();
+    unmount();
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
   }
 
   document.addEventListener('keydown', onKey, true);
   current = { sheet, close: dismiss };
-  document.body.append(backdrop);
+  const unmount = mountSheet(backdrop);
   close.focus({ preventScroll: true });
 }

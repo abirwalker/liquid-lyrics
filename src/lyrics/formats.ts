@@ -47,6 +47,38 @@ function inheritedAgent(element: Element): string | null {
   return null;
 }
 
+// Apple puts romanization in the head: one <text for="L1"> per line key, with spans timed like the line's.
+function romanizedLines(xml: Document): Map<string, Element> {
+  const block = Array.from(xml.getElementsByTagNameNS('*', 'transliteration'))
+    .find(element => /-latn$/i.test(element.getAttribute('xml:lang') ?? ''));
+  const texts = block ? Array.from(block.children).filter(element => element.localName === 'text') : [];
+  return new Map(texts.flatMap(element => {
+    const key = element.getAttribute('for');
+    return key ? [[key, element] as const] : [];
+  }));
+}
+
+function readRomanization(text: Element): { line: string; byStart: Map<number, string> } {
+  const byStart = new Map<number, string>();
+  let line = '';
+  function walk(node: Node, background: boolean) {
+    if (node.nodeType === Node.TEXT_NODE || node.nodeType === Node.CDATA_SECTION_NODE) {
+      // Backing vocals become their own AMLL line, so the main line's romanization leaves them out.
+      if (!background) line += node.textContent ?? '';
+      return;
+    }
+    if (!(node instanceof Element)) return;
+    const inBackground = background || isBackground(role(node));
+    if (node.localName === 'span' && node.hasAttribute('begin') && !node.children.length) {
+      const start = time(node.getAttribute('begin'));
+      if (start !== null && !byStart.has(start)) byStart.set(start, (node.textContent ?? '').replace(/\s+/g, ' ').trim());
+    }
+    for (const child of Array.from(node.childNodes)) walk(child, inBackground);
+  }
+  for (const child of Array.from(text.childNodes)) walk(child, false);
+  return { line: line.replace(/\s+/g, ' ').trim(), byStart };
+}
+
 function supportsAmllTiming(xml: Document): boolean {
   const body = Array.from(xml.getElementsByTagName('*')).find(el => el.localName === 'body');
   if (body) {
@@ -122,6 +154,8 @@ export function fromTTML(source: string, input: unknown): LyricsResult | null {
       }
     }
     if ((source === 'amll' || lrcProfile) && !supportsAmllTiming(xml)) return null;
+    // AMLL's community files are not Apple's, and their romanization is rare enough to skip.
+    const romanByKey = source === 'amll' ? new Map<string, Element>() : romanizedLines(xml);
     const lines: Line[] = [];
     for (const paragraph of Array.from(xml.getElementsByTagNameNS('*', 'p'))) {
       const startMs = time(paragraph.getAttribute('begin'));
@@ -152,9 +186,21 @@ export function fromTTML(source: string, input: unknown): LyricsResult | null {
       if (!text.trim()) continue;
       const hasWordTiming = segments.some(segment => segment.text.trim() && segment.startMs !== null);
       if (hasWordTiming && startMs === null) return null;
+      const key = Array.from(paragraph.attributes).find(attribute => attribute.localName === 'key')?.value;
+      const romanText = key ? romanByKey.get(key) : undefined;
+      const roman = romanText ? readRomanization(romanText) : null;
+      if (roman && hasWordTiming) {
+        for (const segment of nonemptySegments) {
+          if (segment.startMs === null || !segment.text.trim()) continue;
+          const word = roman.byStart.get(segment.startMs);
+          if (word === undefined) continue;
+          segment.roman = word;
+          roman.byStart.delete(segment.startMs);
+        }
+      }
       lines.push({ text, startMs, endMs, segments: nonemptySegments,
         timing: startMs === null ? 'none' : hasWordTiming ? 'word' : 'line',
-        agent: inheritedAgent(paragraph) });
+        agent: inheritedAgent(paragraph), ...(roman?.line ? { roman: roman.line } : {}) });
     }
     lines.sort((a, b) => (a.startMs ?? Number.MAX_SAFE_INTEGER) - (b.startMs ?? Number.MAX_SAFE_INTEGER));
     const head = Array.from(xml.documentElement.children).find(element => element.localName === 'head');
@@ -165,7 +211,8 @@ export function fromTTML(source: string, input: unknown): LyricsResult | null {
         'http://lrc.red/lyric-ttml-internal'].includes(element.namespaceURI ?? ''))
       .map(element => element.textContent));
     const result = { source, instrumental: false, lines,
-      ...(songwriters.length ? { songwriters } : {}) };
+      ...(songwriters.length ? { songwriters } : {}),
+      ...(lines.some(line => line.roman) ? { romanization: 'apple' as const } : {}) };
     return isValidResult(result) ? normalizeCollapsedTiming(result) : null;
   } catch { return null; }
 }

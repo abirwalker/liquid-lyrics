@@ -1294,9 +1294,14 @@ try {
   await command('Runtime.evaluate',{expression:'fixture.view.enterFullscreen()',userGesture:true});
   await wait(400); await until(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`);
   assert.equal(await evaluate(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`),true,'real browser fullscreen enters on user activation');
+  // Full screen draws only the full-screen element, so a sheet outside it would stay hidden.
+  await evaluate('fixture.openSettings()');
+  assert.equal(await evaluate("document.fullscreenElement.contains(document.querySelector('.ll-settings-backdrop'))"),true,'settings open on top of full screen');
   await evaluate('document.exitFullscreen()');
   await wait(200); await until(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`),true,'browser exit restores main view');
+  assert.equal(await evaluate("document.querySelector('.ll-settings-backdrop')?.parentElement===document.body"),true,'open settings move out when full screen ends');
+  await evaluate('fixture.closeSettings()');
   // The app checks below are not about the update notice, which would cover them and take Escape.
   // A seen version above every test build keeps it away until its own checks.
   const seenVersion = "localStorage.getItem('liquid-lyrics:seen-version')";

@@ -1,5 +1,6 @@
 import { markUpdateSeen } from '../storage/seen-version';
 import { LiveGlass } from './live-glass';
+import { mountSheet } from './sheet-host';
 
 const CHANGELOG_URL = 'https://github.com/abirwalker/liquid-lyrics/blob/master/Extension/CHANGELOG.md';
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -34,7 +35,9 @@ function closeButton() {
 }
 
 // The returned function removes the sheet without marking it seen, for when this copy shuts down.
-export function showUpdateNotice(version: string, changes: readonly string[]): () => void {
+// refreshLyrics adds a block offering to fetch saved lyrics again, and stops the sheet closing by itself.
+export function showUpdateNotice(version: string, changes: readonly string[],
+  refreshLyrics?: () => Promise<void>): () => void {
   document.querySelector('.ll-update-backdrop')?.dispatchEvent(new Event('ll-remove'));
   const backdrop = document.createElement('div');
   backdrop.className = 'll-update-backdrop';
@@ -52,6 +55,27 @@ export function showUpdateNotice(version: string, changes: readonly string[]): (
   subtitle.textContent = `Version ${version}`;
   const { button: close, progress } = closeButton();
   card.append(close, title, subtitle);
+
+  if (refreshLyrics) {
+    backdrop.classList.add('ll-update-hold');
+    const block = document.createElement('div');
+    block.className = 'll-update-refresh';
+    const heading = document.createElement('h3');
+    heading.textContent = "Refresh songs you've played before";
+    const detail = document.createElement('p');
+    detail.setAttribute('aria-live', 'polite');
+    detail.textContent = "Lyrics saved before this update don't have romanization. Refresh them to load them again with it.";
+    const refresh = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Refresh saved lyrics' });
+    refresh.className = 'll-settings-action';
+    refresh.addEventListener('click', async () => {
+      refresh.disabled = true;
+      await refreshLyrics();
+      refresh.textContent = 'Refreshed';
+      detail.textContent = 'Done. Each song loads fresh lyrics the next time it plays.';
+    });
+    block.append(heading, detail, refresh);
+    card.append(block);
+  }
 
   if (changes.length) {
     const list = document.createElement('ul');
@@ -81,7 +105,7 @@ export function showUpdateNotice(version: string, changes: readonly string[]): (
     glass.dispose();
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('visibilitychange', onVisibility);
-    backdrop.remove();
+    unmount();
   };
   // Closing it, or letting it run out, both count as seen; otherwise it would return at every start.
   const dismiss = () => {
@@ -98,7 +122,7 @@ export function showUpdateNotice(version: string, changes: readonly string[]): (
   document.addEventListener('keydown', onKey, true);
   document.addEventListener('visibilitychange', onVisibility);
   onVisibility();
-  document.body.append(backdrop);
+  const unmount = mountSheet(backdrop);
   done.focus({ preventScroll: true });
   return remove;
 }

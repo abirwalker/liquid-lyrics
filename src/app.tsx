@@ -7,6 +7,7 @@ import { fetchSpotifySongwriters } from './player/credits';
 import { LyricsView } from './renderer/lyrics-view';
 import { MARKED_INSTRUMENTAL_SOURCE, setMarkedInstrumental } from './storage/instrumental-marks';
 import { needsUpdateNotice, usedBefore } from './storage/seen-version';
+import { defaultCache } from './storage/cache';
 import { showUpdateNotice } from './renderer/update-notice';
 import { SETTINGS_ICON, closeSettings, openSettings } from './renderer/settings-panel';
 import { addProfileMenuItem } from './renderer/profile-menu';
@@ -84,7 +85,13 @@ async function main() {
     return report;
   };
   // Available in every build, so a copy the automatic check missed can be removed from DevTools.
-  const whatsNew = () => showUpdateNotice(version, __LIQUID_LYRICS_CHANGES__);
+  const refreshSavedLyrics = async () => {
+    await defaultCache.clear();
+    void controller.refetch(controller.getState().item ?? spicetify.Player.data?.item, false);
+  };
+  const whatsNew = (offerRefresh = false) =>
+    showUpdateNotice(version, __LIQUID_LYRICS_CHANGES__, offerRefresh ? refreshSavedLyrics : undefined);
+  const whatsNewWithRefresh = async () => whatsNew(await defaultCache.hasLyricsWithoutRomanization());
   const exposeCleanUp = () => { window.LiquidLyrics = { version, cleanUp, whatsNew }; };
 
   const yieldToLegacyCopy = () => {
@@ -113,8 +120,10 @@ async function main() {
   teardown.push(() => events.abort());
   // A dev build carries the version still being built, which would mark it seen before release.
   if (!isDev) {
-    void needsUpdateNotice(version, earlierUse).then(updated => {
-      if (updated && !events.signal.aborted) teardown.push(whatsNew());
+    void needsUpdateNotice(version, earlierUse).then(async updated => {
+      if (!updated) return;
+      const offerRefresh = await defaultCache.hasLyricsWithoutRomanization();
+      if (!events.signal.aborted) teardown.push(whatsNew(offerRefresh));
     });
   }
 
@@ -356,7 +365,8 @@ async function main() {
     openSettings({
       version,
       reloadLyrics: () => void controller.refetch(controller.getState().item ?? spicetify.Player.data?.item, false),
-      showWhatsNew: () => teardown.push(whatsNew()),
+      showWhatsNew: () => void whatsNewWithRefresh().then(remove => teardown.push(remove)),
+      applyRomanization: () => lyricsView.refreshRomanization(),
     });
   }
   teardown.push(closeSettings);

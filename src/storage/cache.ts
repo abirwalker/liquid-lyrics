@@ -11,6 +11,9 @@ export const MAX_STORED_ENTRIES = 1000;
 const PRUNE_DELAY_MS = 30_000;
 const BINI_MATCH_POLICY = 1;
 const CACHE_KEY_VERSION = 'v2';
+// Lyrics saved before romanization support have none; the update notice offers to fetch them again.
+const ROMANIZATION_FORMAT = 1;
+const NON_LATIN_LETTER = /(?!\p{Script=Latin})\p{L}/u;
 
 export interface CacheEntry {
   key: string;
@@ -18,6 +21,7 @@ export interface CacheEntry {
   cachedAt: number;
   expiresAt: number;
   biniMatchPolicy?: number;
+  romanizationFormat?: number;
 }
 
 export function normalizeString(str: string | undefined): string {
@@ -127,6 +131,26 @@ export class IndexedDbStorage {
         req.onerror = () => resolve(null);
       } catch {
         resolve(null);
+      }
+    });
+  }
+
+  async some(test: (entry: CacheEntry) => boolean): Promise<boolean> {
+    const db = await this.getDb();
+    if (!db) return false;
+
+    return new Promise((resolve) => {
+      try {
+        const req = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) return resolve(false);
+          if (test(cursor.value as CacheEntry)) return resolve(true);
+          cursor.continue();
+        };
+        req.onerror = () => resolve(false);
+      } catch {
+        resolve(false);
       }
     });
   }
@@ -305,6 +329,7 @@ export class LyricsCache {
         cachedAt: now,
         expiresAt,
         ...(result?.source === 'binilyrics' ? { biniMatchPolicy: BINI_MATCH_POLICY } : {}),
+        ...(result ? { romanizationFormat: ROMANIZATION_FORMAT } : {}),
       };
       this.memory.set(key, entry);
       void this.db.set(entry);
@@ -317,6 +342,14 @@ export class LyricsCache {
       this.memory.delete(key);
       void this.db.delete(key);
     }
+  }
+
+  /** Whether any saved lyrics in a non-Latin script were saved before romanization support. */
+  async hasLyricsWithoutRomanization(): Promise<boolean> {
+    const now = Date.now();
+    return this.db.some(entry => entry.romanizationFormat === undefined && now <= entry.expiresAt &&
+      entry.result !== null && !entry.result.instrumental &&
+      entry.result.lines?.some(line => NON_LATIN_LETTER.test(line.text)));
   }
 
   async clear(): Promise<void> {

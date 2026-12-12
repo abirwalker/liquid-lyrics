@@ -340,6 +340,46 @@ function runAdapterTests() {
   assert.ok(forwardLines[2].words[0].startTime < forwardLines[1].words[0].startTime,
     'a matching following lead places the backing vocal above it');
 
+  // Romanization: the mode picks word or line romanization; off shows neither.
+  const romanized: LyricsResult = { source: 'binilyrics', instrumental: false, romanization: 'apple', lines: [
+    { text: '君の', timing: 'word', startMs: 1000, endMs: 3000, agent: null, roman: 'kimino', segments: [
+      { text: '君', startMs: 1000, endMs: 2000, role: null, roman: 'kimi' },
+      { text: 'の', startMs: 2000, endMs: 3000, role: null, roman: 'no' },
+    ] },
+    { text: '線', timing: 'line', startMs: 3000, endMs: 4000, agent: null, roman: 'sen',
+      segments: [{ text: '線', startMs: null, endMs: null, role: null }] },
+  ] };
+  const display = (position: 'below' | 'above' | 'replace', swap = false) => convertToAmllLines(romanized, { position, swap });
+  const below = display('below');
+  assert.deepEqual(below[0].words.map(word => word.romanWord), ['kimi', 'no']);
+  assert.equal(below[0].romanLyric, '', 'romanized words replace the romanized line');
+  assert.equal(below[1].romanLyric, 'sen', 'a line-synced line gets the romanized line');
+  const above = display('above');
+  assert.deepEqual(above[0].words.map(word => [word.romanWord, word.ruby?.[0]?.word, word.ruby?.[0]?.startTime]),
+    [[undefined, 'kimi', 1000], [undefined, 'no', 2000]], 'above puts each romanized word in its timed ruby');
+  const replaced = display('replace');
+  assert.deepEqual(replaced[0].words.map(word => [word.word, word.startTime, word.romanWord]),
+    [['kimi', 1000, undefined], ['no', 2000, undefined]], 'replace keeps each word\'s timing and drops the original');
+  assert.deepEqual(replaced.map(line => line.romanLyric), ['', '']);
+  assert.equal(replaced[1].words[0].word, 'sen', 'a line-synced line is replaced whole');
+  const swapped = display('below', true);
+  assert.deepEqual(swapped[0].words.map(word => [word.word, word.romanWord]), [['kimi', '君'], ['no', 'の']],
+    'swap shows the romanization large and the original small');
+  assert.deepEqual([swapped[1].words[0].word, swapped[1].romanLyric], ['sen', '線'], 'a line-synced line swaps whole');
+  assert.deepEqual(display('above', true)[0].words.map(word => word.ruby?.[0]?.word), ['君', 'の']);
+  const silent = convertToAmllLines({ ...romanized, lines: [{ text: '答え', timing: 'word', startMs: 0, endMs: 2000, agent: null,
+    roman: 'kotae', segments: [{ text: '答', startMs: 0, endMs: 1000, role: null, roman: 'kotae' },
+      { text: 'え', startMs: 1000, endMs: 2000, role: null, roman: '' }] }] }, { position: 'below', swap: true });
+  assert.deepEqual(silent[0].words.map(word => [word.word, word.romanWord]), [['kotae', '答え']],
+    'a kana with empty romanization joins the word before it');
+  const spaced = convertToAmllLines({ ...romanized, lines: [{ ...romanized.lines[0], text: '君 の', roman: 'kimi no',
+    segments: [romanized.lines[0].segments[0], { text: ' ', startMs: null, endMs: null, role: null }, romanized.lines[0].segments[1]] }] },
+  { position: 'replace', swap: false });
+  assert.deepEqual(spaced[0].words.map(word => word.word), ['kimi ', 'no'], 'spaces come from the romanized line');
+  const off = convertToAmllLines(romanized);
+  assert.ok(off.every(line => line.romanLyric === '' && line.words.every(word => word.romanWord === undefined)),
+    'romanization off shows none');
+
   console.log('All AMLL renderer adapter tests passed successfully!');
 }
 
