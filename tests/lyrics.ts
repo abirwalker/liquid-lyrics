@@ -250,13 +250,53 @@ export async function runBoundaryChecks() {
   check(selectBiniItems([callingBini], { ...callingShort, artist: 'Metro Boomin' }).length === 0 &&
     selectBiniItems([{ ...callingBini, track_name: `${callingBini.track_name} (Remix)` }], callingFull).length === 0,
   'Stripping mid-title feature credits keeps artist and version guards intact');
-  check(createBiniSearchPlan({
+
+  // Fix 3: partial transliteration in collabs (Annihilate and Señorita)
+  const annihilateQuery = {
     song: 'Annihilate (Spider-Man: Across the Spider-Verse) (Metro Boomin & Swae Lee, Lil Wayne, Offset)',
     artist: 'Metro Boomin, Swae Lee, Lil Wayne, Offset',
     album: callingFull.album,
     durationMs: 231747,
-  })?.song === 'Annihilate (Spider-Man: Across the Spider-Verse)',
-  'Bini search drops a trailing artist-only bracket from Annihilate');
+  };
+  const annihilateBini = {
+    track_name: 'Annihilate (Spider-Man: Across the Spider-Verse)',
+    artist_name: 'Metro Boomin, Swae Lee, Lil Wayne, オフセット',
+    album_name: callingFull.album,
+    duration: 232,
+    isrc: 'USUM72308539',
+    lyricsUrl: 'https://lrc.red/s/USUM72308539.ttml',
+  };
+  check(createBiniSearchPlan(annihilateQuery)?.song === 'Annihilate (Spider-Man: Across the Spider-Verse)',
+    'Bini search drops a trailing artist-only bracket from Annihilate');
+  check(selectBiniItems([annihilateBini], annihilateQuery).map(item => item.isrc).join() === 'USUM72308539',
+    'Annihilate matches when one collab artist is katakana and the others match in Latin');
+
+  const senoritaRomance = { song: 'Señorita', artist: 'Shawn Mendes, Camila Cabello', album: 'Romance', durationMs: 190799 };
+  const senoritaShawnAlbum = { ...senoritaRomance, album: 'Shawn Mendes (Deluxe)' };
+  const senoritaBini = {
+    track_name: 'Señorita',
+    artist_name: 'Шон Мендес, Camila Cabello',
+    album_name: 'Romance',
+    duration: 191,
+    isrc: 'USUM71911283',
+    lyricsUrl: 'https://lrc.red/s/USUM71911283.ttml',
+  };
+  check(selectBiniItems([senoritaBini], senoritaRomance).map(item => item.isrc).join() === 'USUM71911283' &&
+    selectBiniItems([senoritaBini], senoritaShawnAlbum).map(item => item.isrc).join() === 'USUM71911283',
+  'Señorita matches Cyrillic co-artist on both Romance and Shawn Mendes albums');
+  check(selectBiniItems([senoritaBini, { ...senoritaBini, artist_name: 'Shawn Mendes, Camila Cabello', isrc: 'latin-senorita' }],
+    senoritaShawnAlbum).map(item => item.isrc).join() === 'latin-senorita,USUM71911283',
+  'A full Latin collab match ranks above a partially transliterated collab match');
+  for (const [mismatch, item, q] of [
+    ['duration off by > 2s', { ...senoritaBini, duration: 194 }, senoritaShawnAlbum],
+    ['annihilate duration off by > 2s', { ...annihilateBini, duration: 235 }, annihilateQuery],
+    ['fewer artists', { ...senoritaBini, artist_name: 'Camila Cabello' }, senoritaShawnAlbum],
+    ['more artists', { ...senoritaBini, artist_name: 'Шон Мендес, Camila Cabello, Extra' }, senoritaShawnAlbum],
+    ['wrong Latin co-artist', { ...senoritaBini, artist_name: 'Шон Мендес, Someone Else' }, senoritaShawnAlbum],
+    ['unexpected live version', { ...senoritaBini, track_name: 'Señorita (Apple Music Live)' }, senoritaShawnAlbum],
+  ] as const) {
+    check(selectBiniItems([item], q).length === 0, `Partially transliterated collab rejected on ${mismatch}`);
+  }
   const lyricsPlusFixture = { type: 'Word', metadata: { title: 'Test', artist: 'Artist', totalDuration: '3:20' },
     lyrics: [{ time: 1000, duration: 700, text: 'Hello world', syllabus: [
       { time: 1000, duration: 300, text: 'Hello ' }, { time: 1300, duration: 400, text: 'world' },
