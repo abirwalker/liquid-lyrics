@@ -32,6 +32,7 @@ export interface LyricsQuery {
   album?: string;
   durationMs?: number;
   spotifyId?: string;
+  isrc?: string;
   imageUri?: string;
   skipCache?: boolean;
   probeAll?: boolean;

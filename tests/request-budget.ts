@@ -138,6 +138,17 @@ export async function runBudgetChecks() {
     check(calls.filter(url => url.startsWith('https://lyrics-api.binimum.org')).length === 1 &&
       calls.filter(url => url.startsWith('https://lyricsplus.binimum.org')).length === 1,
     'Bini makes one lookup and the cleaned-title pass does not repeat Bini or LyricsPlus');
+
+    for (const status of [429, 503]) {
+      calls.length = 0;
+      globalThis.fetch = async input => {
+        calls.push(String(input));
+        return new Response(null, { status });
+      };
+      check(await unreachable(createBiniLyricsProvider().fetch({ song: 'Calling', artist: 'Metro Boomin', isrc: 'USUM72308543' })) &&
+        calls.length === 1 && new URL(calls[0]).searchParams.get('isrc') === 'USUM72308543',
+      `Bini ISRC HTTP ${status} stops immediately without firing name search`);
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }

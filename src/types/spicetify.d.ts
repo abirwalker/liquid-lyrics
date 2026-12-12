@@ -44,6 +44,7 @@ declare namespace Spicetify {
   interface RequestBuilderRequest {
     withHost(host: string): RequestBuilderRequest;
     withPath(path: string): RequestBuilderRequest;
+    withHeaders?(headers: Iterable<[string, string]>): RequestBuilderRequest;
     withQueryParameters(parameters: Record<string, string | boolean>): RequestBuilderRequest;
     withEndpointIdentifier(identifier: string): RequestBuilderRequest;
     withAbortSignal(signal: AbortSignal): RequestBuilderRequest;
