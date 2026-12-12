@@ -225,6 +225,38 @@ export async function runBoundaryChecks() {
   check(selectBiniItems([{ track_name: "We Don't Talk Anymore (feat. Selena Gomez)", artist_name: 'Charlie Puth',
     duration: 218, isrc: 'USAT21502918', lyricsUrl: 'https://lrc.red/s/USAT21502918.ttml' }], weDontTalk).length === 1,
   'We Don\'t Talk Anymore matches its Bini entry with title-only feature credit');
+
+  // Fix 2: credits inside titles (Calling and Annihilate)
+  const callingFull = {
+    song: 'Calling (Spider-Man: Across the Spider-Verse) (Metro Boomin & Swae Lee, NAV, feat. A Boogie Wit da Hoodie)',
+    artist: 'Metro Boomin, Swae Lee, NAV, A Boogie Wit da Hoodie',
+    album: 'METRO BOOMIN PRESENTS SPIDER-MAN: ACROSS THE SPIDER-VERSE (SOUNDTRACK FROM AND INSPIRED BY THE MOTION PICTURE)',
+    durationMs: 219453,
+  };
+  const callingShort = { ...callingFull, song: 'Calling (Spider-Man: Across the Spider-Verse)' };
+  const callingBini = {
+    track_name: 'Calling (feat. A Boogie wit da Hoodie) [Spider-Man: Across the Spider-Verse]',
+    artist_name: 'Metro Boomin, Swae Lee, NAV',
+    album_name: callingFull.album,
+    duration: 219,
+    isrc: 'USUM72308543',
+    lyricsUrl: 'https://lrc.red/s/USUM72308543.ttml',
+  };
+  check(createBiniSearchPlan(callingFull)?.song === 'Calling (Spider-Man: Across the Spider-Verse)',
+    'Bini search drops a trailing artist-only bracket from Calling');
+  check(selectBiniItems([callingBini], callingFull).map(item => item.isrc).join() === 'USUM72308543' &&
+    selectBiniItems([callingBini], callingShort).map(item => item.isrc).join() === 'USUM72308543',
+  'Calling matches Bini entry whose feature credit sits before the soundtrack tag');
+  check(selectBiniItems([callingBini], { ...callingShort, artist: 'Metro Boomin' }).length === 0 &&
+    selectBiniItems([{ ...callingBini, track_name: `${callingBini.track_name} (Remix)` }], callingFull).length === 0,
+  'Stripping mid-title feature credits keeps artist and version guards intact');
+  check(createBiniSearchPlan({
+    song: 'Annihilate (Spider-Man: Across the Spider-Verse) (Metro Boomin & Swae Lee, Lil Wayne, Offset)',
+    artist: 'Metro Boomin, Swae Lee, Lil Wayne, Offset',
+    album: callingFull.album,
+    durationMs: 231747,
+  })?.song === 'Annihilate (Spider-Man: Across the Spider-Verse)',
+  'Bini search drops a trailing artist-only bracket from Annihilate');
   const lyricsPlusFixture = { type: 'Word', metadata: { title: 'Test', artist: 'Artist', totalDuration: '3:20' },
     lyrics: [{ time: 1000, duration: 700, text: 'Hello world', syllabus: [
       { time: 1000, duration: 300, text: 'Hello ' }, { time: 1300, duration: 400, text: 'world' },
@@ -516,7 +548,7 @@ export async function runBoundaryChecks() {
     for (const [song, artist, album, lookup, primary] of [
       ['Self Love (Spider-Man: Across the Spider-Verse) (Metro Boomin & Coi Leray)',
         'Metro Boomin, Coi Leray', 'METRO BOOMIN PRESENTS SPIDER-MAN: ACROSS THE SPIDER-VERSE (SOUNDTRACK FROM AND INSPIRED BY THE...',
-        'Self Love (Spider-Man: Across the Spider-Verse) (Metro Boomin & Coi Leray)', 'Metro Boomin'],
+        'Self Love (Spider-Man: Across the Spider-Verse)', 'Metro Boomin'],
       ['All The Stars (with SZA) - From "Black Panther: The Album"',
         'Kendrick Lamar, SZA', 'Black Panther The Album Music From And Inspired By', 'All The Stars', 'Kendrick Lamar'],
     ]) {
@@ -1110,6 +1142,12 @@ export async function runBoundaryChecks() {
     } });
     check((await createLyricsPlusProvider().fetch(waiting))?.source === 'lyricsplus',
       'Waiting accepts LyricsPlus metadata with a title-only guest credit');
+
+    globalThis.fetch = async () => Response.json({ ...lyricsPlusFixture, metadata: {
+      title: callingBini.track_name, artist: callingBini.artist_name, totalDuration: '3:39.453',
+    } });
+    check((await createLyricsPlusProvider().fetch(callingFull))?.source === 'lyricsplus',
+      'Calling accepts LyricsPlus Apple metadata with mid-title feature credit');
 
     const lpTitles: string[] = [];
     globalThis.fetch = async input => {

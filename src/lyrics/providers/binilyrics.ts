@@ -2,7 +2,7 @@ import type { LyricsProvider, LyricsQuery, LyricsResult } from '../../types/type
 import { hasSyncedLyrics, isRecord } from '../../types/types';
 import { fromTTML } from '../formats';
 import { cleanTitle, getPrimaryArtist } from '../cleaner';
-import { normalizeMatchText, scoreCandidate, titleArtistCredits } from './matching';
+import { normalizeMatchText, scoreCandidate, stripArtistCredit, titleArtistCredits } from './matching';
 import { fetchFrom, ProviderUnavailable, rethrowIfUnreachable } from './request';
 
 const BINILYRICS_API = 'https://lyrics-api.binimum.org';
@@ -36,7 +36,7 @@ export function adaptBiniLyrics(ttml: unknown): LyricsResult | null {
 
 export function createBiniSearchPlan(query: LyricsQuery): BiniSearchPlan | null {
   // Bini finds nothing when the title has an apostrophe of either kind; a space in its place finds the song.
-  const song = cleanTitle(query.song?.trim() ?? '')
+  const song = cleanTitle(stripArtistCredit(query.song?.trim() ?? '', query.artist?.trim() ?? ''))
     .replace(/['’‘]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();

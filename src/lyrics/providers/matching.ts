@@ -16,7 +16,7 @@ export function normalizeMatchText(value: string | undefined): string {
     .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
-function artistNames(value: string): string[] {
+export function artistNames(value: string): string[] {
   return value.split(/\s*(?:,|;|&|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*/gi)
     .map(part => normalizeMatchText(part)).filter(Boolean);
 }
@@ -25,6 +25,24 @@ export function titleArtistCredits(title: string): string[] {
   return [...title.matchAll(/(?:[([]\s*(?:feat|ft|with)\.?|\b(?:feat|ft)\.?)\s+([^()[\]]+)/gi)]
     .flatMap(match => match[1].split(/\s*(?:,|;|&|\b(?:feat|ft|with)\.?)\s*/gi))
     .map(name => name.trim()).filter(Boolean);
+}
+
+export function stripArtistCredit(song: string, artist: string): string {
+  const credit = /\s+(?:\(([^()]+)\)|\[([^\[\]]+)\])$/.exec(song);
+  if (!credit || credit.index === 0) return song;
+  const artists = artistNames(artist);
+  const credited = artistNames(credit[1] ?? credit[2]);
+  return credited.length > 0 && credited.every(name => artists.includes(name))
+    ? song.slice(0, credit.index).trim() : song;
+}
+
+// Strip bracketed credits only for title text checks; artist and version checks still inspect raw titles.
+export function stripTitleCredits(title: string, artist = ''): string {
+  const withoutTrailing = artist ? stripArtistCredit(title, artist) : title;
+  return withoutTrailing
+    .replace(/[(\[]\s*(?:feat\.?|ft\.?|with)\s+[^()[\]]+[)\]]/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim() || title;
 }
 
 function containsArtist(title: string, artist: string): boolean {
@@ -43,13 +61,20 @@ function versions(value: string): Set<string> {
   return new Set([...value.matchAll(VERSION_MARKER)].map(match => normalizeMatchText(match[0])));
 }
 
+export function hasUnexpectedVersion(requestedTitle: string, candidateTitles: string[]): boolean {
+  const requestedVersions = versions(requestedTitle);
+  return candidateTitles.some(title => [...versions(title)].some(version => !requestedVersions.has(version)));
+}
+
 export function scoreCandidate(query: LyricsQuery, candidate: MatchCandidate): number | null {
   if (query.spotifyId && candidate.spotifyIds?.includes(query.spotifyId)) return 950;
-  const requestedVersions = versions(query.song);
-  if (candidate.titles.some(title => [...versions(title)].some(version => !requestedVersions.has(version)))) return null;
+  if (hasUnexpectedVersion(query.song, candidate.titles)) return null;
 
-  const exactTitle = candidate.titles.some(title => normalizeMatchText(title) === normalizeMatchText(query.song));
-  if (!candidate.titles.some(title => textMatches(title, query.song))) return null;
+  const queryTitle = stripTitleCredits(query.song, query.artist);
+  const candidateArtist = candidate.artists.join(', ');
+  const candidateTitles = candidate.titles.map(title => stripTitleCredits(title, candidateArtist));
+  const exactTitle = candidateTitles.some(title => normalizeMatchText(title) === normalizeMatchText(queryTitle));
+  if (!candidateTitles.some(title => textMatches(title, queryTitle))) return null;
   const wantedArtists = [...artistNames(query.artist), ...titleArtistCredits(query.song).flatMap(artistNames)];
   const returnedArtists = [...candidate.artists.flatMap(artistNames),
     ...candidate.titles.flatMap(titleArtistCredits).flatMap(artistNames)];

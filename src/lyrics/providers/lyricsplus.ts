@@ -1,7 +1,7 @@
 import type { LyricsLine, LyricsProvider, LyricsQuery, LyricsResult, LyricsSegment } from '../../types/types';
 import { isRecord, isValidResult, normalizeCollapsedTiming, getSongwriters } from '../../types/types';
 import { cleanTitle, getPrimaryArtist } from '../cleaner';
-import { normalizeMatchText, scoreCandidate } from './matching';
+import { normalizeMatchText, scoreCandidate, stripArtistCredit } from './matching';
 import { fetchFrom, rethrowIfUnreachable } from './request';
 
 const API = 'https://lyricsplus.binimum.org/v2/lyrics/get';
@@ -78,17 +78,6 @@ function matchesBroadResult(
     normalizeMatchText(getPrimaryArtist(metadata.artist)) === normalizeMatchText(getPrimaryArtist(artists)) &&
     (expectedDurationMs === null || (actualDurationMs !== undefined &&
       Math.abs(actualDurationMs - expectedDurationMs) <= 4000));
-}
-
-function stripArtistCredit(song: string, artist: string): string {
-  const credit = /\s+\(([^()]+)\)$/.exec(song);
-  if (!credit) return song;
-  const splitArtists = (value: string) => value.split(/\s*(?:,|&|;|\b(?:feat|ft|with)\.?\s+)\s*/i)
-    .map(normalizeMatchText).filter(Boolean);
-  const artists = splitArtists(artist);
-  const credited = splitArtists(credit[1]);
-  return credited.length > 0 && credited.every(name => artists.includes(name))
-    ? song.slice(0, credit.index).trim() : song;
 }
 
 function alternateApostropheTitle(title: string): string | null {
