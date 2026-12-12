@@ -437,7 +437,8 @@ class CreditsLyricPlayer extends DomLyricPlayer {
 export interface LyricsViewCallbacks {
   onClose: () => void;
   onVisibilityChange: (visible: boolean) => void;
-  onOpenSettings: () => void;
+  /** Without it, the full-screen menu has no Settings item. */
+  onOpenSettings?: () => void;
 }
 
 export class LyricsView {
@@ -894,7 +895,7 @@ export class LyricsView {
     this.trackPanel.setFullscreen(true);
     this.fullscreenControls = new FullscreenControls(() => this.exitFullscreen());
     this.fullscreenControls.trackActions.instrumentalToggle = this.instrumentalToggle;
-    this.fullscreenControls.trackActions.openSettings = this.callbacks.onOpenSettings;
+    this.fullscreenControls.trackActions.openSettings = this.callbacks.onOpenSettings ?? null;
     this.trackPanel.element.append(this.fullscreenControls.element);
     this.overlay.append(this.fullscreenControls.exitButton, this.fullscreenControls.volume, this.fullscreenControls.trackActions.feedback);
     this.player.setReadingPosition(LYRIC_ALIGN_POSITION);
