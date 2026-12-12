@@ -227,6 +227,17 @@ export async function runBoundaryChecks() {
   check(fromTTML('binilyrics', '<tt><p begin="0">First</p><p begin="0">Second</p></tt>')?.lines.every(line =>
     line.timing === 'none' && line.startMs === null) === true,
   'Bini TTML with repeated zero timestamps becomes untimed');
+  const romanTtml = (source: string) => fromTTML(source, '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" lrc:timing="Word">' +
+    '<head><metadata><sourceMetadata xmlns="http://lrc.red/lyric-ttml-internal"><transliterations><transliteration xml:lang="ja-Latn"><text for="L1">' +
+    '<span xmlns="http://www.w3.org/ns/ttml" begin="1" end="2">kimi</span><span xmlns="http://www.w3.org/ns/ttml" begin="2" end="3">no</span> ' +
+    '<span xmlns="http://www.w3.org/ns/ttml" begin="3" end="4">sen</span></text></transliteration></transliterations></sourceMetadata></metadata></head>' +
+    '<body><div begin="1" end="4"><p begin="1" end="4" lrc:key="L1"><span begin="1" end="2">君</span><span begin="2" end="3">の</span>' +
+    '<span begin="3" end="4">線</span></p></div></body></tt>');
+  const appleRoman = romanTtml('binilyrics');
+  check(appleRoman?.romanization === 'apple' && appleRoman.lines[0].roman === 'kimino sen' &&
+    appleRoman.lines[0].segments.map(segment => segment.roman).join() === 'kimi,no,sen' && validLyrics(appleRoman),
+    "Apple romanization is read per line and per word, matched by each word's start time");
+  check(romanTtml('amll')?.lines[0].roman === undefined, 'Romanization is read from Apple files only');
   check(fromTTML('amll', '<tt><p begin="0" end="2">First voice</p><p begin="0" end="2">Second voice</p></tt>')?.lines.every(line =>
     line.timing === 'line' && line.endMs === 2000) === true,
   'Two genuinely simultaneous timed lines remain synced');
@@ -1214,6 +1225,22 @@ export async function runBoundaryChecks() {
     });
     check(storedKeys.join() === 'v2:kept-1,v2:kept-2,v2:kept-3',
       'Startup cleanup removes expired entries, even the newest, and keeps only the newest up to the cap');
+
+    const refreshCache = new LyricsCache();
+    const refreshStorage = new IndexedDbStorage();
+    const stored = (key: string, text: string, extra: object = {}) => refreshStorage.set({ key, result: fromLRC('binilyrics', `[00:01]${text}`)!,
+      cachedAt: now, expiresAt: now + 60000, ...extra });
+    await refreshStorage.clear();
+    await stored('v2:old-english', 'Hello there');
+    await stored('v2:new-japanese', '君の中にある', { romanizationFormat: 1 });
+    await stored('v2:expired-japanese', '赤と青き線', { expiresAt: now - 1 });
+    check(!(await refreshCache.hasLyricsWithoutRomanization()),
+      'Latin lyrics, lyrics saved with romanization and expired lyrics need no refresh');
+    await stored('v2:old-japanese', '君の中にある');
+    check(await refreshCache.hasLyricsWithoutRomanization(),
+      'Japanese lyrics saved before romanization support are offered a refresh');
+    await refreshCache.clear();
+    check(!(await refreshCache.hasLyricsWithoutRomanization()), 'Refreshing clears the offer');
   } finally {
     globalThis.fetch = originalFetch;
     (globalThis as any).Spicetify = originalSpicetify;

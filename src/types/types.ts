@@ -3,6 +3,7 @@ export interface LyricsSegment {
   startMs: number | null;
   endMs: number | null;
   role: string | null;
+  roman?: string;
 }
 
 export interface LyricsLine {
@@ -12,6 +13,7 @@ export interface LyricsLine {
   endMs: number | null;
   segments: LyricsSegment[];
   agent: string | null;
+  roman?: string;
 }
 
 export interface LyricsResult {
@@ -20,6 +22,8 @@ export interface LyricsResult {
   lines: LyricsLine[];
   cached?: boolean;
   songwriters?: string[];
+  /** Who romanized the lyrics, for the credits line. */
+  romanization?: 'apple';
 }
 
 export interface LyricsQuery {
@@ -81,6 +85,7 @@ export function isValidResult(value: unknown): value is LyricsResult {
       typeof value.instrumental !== 'boolean' || !Array.isArray(value.lines)) return false;
   if (value.songwriters !== undefined && (!Array.isArray(value.songwriters) ||
       !value.songwriters.every(name => typeof name === 'string' && name.trim()))) return false;
+  if (value.romanization !== undefined && value.romanization !== 'apple') return false;
   if (value.instrumental) return value.lines.length === 0;
   if (!value.lines.length) return false;
   let previousStart = -1;
@@ -89,6 +94,7 @@ export function isValidResult(value: unknown): value is LyricsResult {
         typeof line.timing !== 'string' || !['word', 'line', 'none'].includes(line.timing) ||
         !validRange(line.startMs, line.endMs) ||
         !(line.agent === null || typeof line.agent === 'string') ||
+        !(line.roman === undefined || typeof line.roman === 'string') ||
         !Array.isArray(line.segments) || !line.segments.length) return false;
     if ((line.timing === 'none') !== (line.startMs === null)) return false;
     if (isTime(line.startMs)) {
@@ -100,7 +106,8 @@ export function isValidResult(value: unknown): value is LyricsResult {
     for (const segment of line.segments) {
       if (!isRecord(segment) || typeof segment.text !== 'string' || !segment.text ||
           !validRange(segment.startMs, segment.endMs) ||
-          !(segment.role === null || typeof segment.role === 'string')) return false;
+          !(segment.role === null || typeof segment.role === 'string') ||
+          !(segment.roman === undefined || typeof segment.roman === 'string')) return false;
       if (line.timing !== 'word' && segment.startMs !== null) return false;
       if (segment.text.trim() && segment.startMs !== null) timedText = true;
       text += segment.text;

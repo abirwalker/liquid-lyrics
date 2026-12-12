@@ -1,4 +1,5 @@
 import { LyricsView } from '../src/renderer/lyrics-view';
+import { closeSettings, openSettings } from '../src/renderer/settings-panel';
 import { adaptSpotifyLyrics } from '../src/lyrics/providers/spotify';
 import type { LyricsResult } from '../src/types/types';
 
@@ -215,7 +216,8 @@ function measure() {
 Object.assign(window, { fixture: {
   view, fixture, spotifyInterludeFixture, backgroundFixture, overlappingTaggedBackingFixture, bracketFixture, sunflowerFixture, standaloneBackingFixture,
   forwardBackingFixture, rockabyeShapeFixture, pausedBackingFixture, emphasisFixture,
-  measure, seeks, visibility,
+  measure, seeks, visibility, closeSettings,
+  openSettings: () => openSettings({ version: '1.0.0', reloadLyrics: () => {}, showWhatsNew: () => {}, applyRomanization: () => {} }),
   setProgress: (time: number) => { progress = time; autoAdvanceBase = time; autoAdvanceStart = performance.now(); },
   setAutoAdvance: (enabled: boolean) => {
     if (autoAdvance && playing && !enabled) {

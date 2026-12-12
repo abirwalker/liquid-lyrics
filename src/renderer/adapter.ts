@@ -1,5 +1,6 @@
 import type { LyricLine, LyricWord } from '@applemusic-like-lyrics/core';
 import type { LyricsLine, LyricsResult, LyricsSegment } from '../types/types';
+import type { RomanizationDisplay } from '../storage/romanization-setting';
 
 // Raw ttm:agent values from Apple TTML. formats.ts passes them through
 // untouched, so the renderer must match v1/v2, not display names.
@@ -17,13 +18,63 @@ export type DisplayLyricLine = LyricLine & { inferredBacking?: true };
 /**
  * Converts Liquid Lyrics unified LyricsResult into AMLL's LyricLine format.
  */
-export function convertToAmllLines(result: LyricsResult | null): DisplayLyricLine[] {
+function withoutRomanization(line: LyricsLine): LyricsLine {
+  const { roman: _roman, ...rest } = line;
+  return { ...rest, segments: line.segments.map(({ roman: _wordRoman, ...segment }) => segment) };
+}
+
+// Puts the romanization in each word's text and the original in its place. Apple's word romanization
+// has no spaces, so they are taken back from its romanized line.
+function swappedSegments(line: LyricsLine): LyricsSegment[] {
+  const lineRoman = line.roman ?? '';
+  let cursor = 0;
+  const segments: LyricsSegment[] = [];
+  for (const segment of line.segments) {
+    if (segment.roman === undefined) {
+      // Spaces between the original words would double the ones from the romanization.
+      if (segment.text.trim()) segments.push(segment);
+      continue;
+    }
+    const at = segment.roman ? lineRoman.indexOf(segment.roman, cursor) : -1;
+    if (at >= 0) cursor = at + segment.roman.length;
+    const space = at >= 0 && lineRoman[cursor] === ' ' ? ' ' : '';
+    const previous = segments.at(-1);
+    // Apple leaves a kana with no sound of its own unromanized (答 kotae, え), so it joins the word before.
+    if (!segment.roman && previous?.roman !== undefined) {
+      previous.roman += segment.text.trim();
+      continue;
+    }
+    if (segment.roman || space) segments.push({ ...segment, text: segment.roman + space, roman: segment.text.trim() });
+  }
+  return segments;
+}
+
+// Romanized words become the lyrics and the original becomes their romanization slot, so it shows small.
+function swapWithRomanization(line: LyricsLine): LyricsLine {
+  if (line.timing === 'word' && line.segments.some(segment => segment.roman)) {
+    const segments = swappedSegments(line);
+    return { ...line, segments, text: segments.map(segment => segment.text).join(''), roman: line.text };
+  }
+  if (line.timing !== 'word' && line.roman) {
+    return { ...line, text: line.roman, roman: line.text,
+      segments: [{ text: line.roman, startMs: null, endMs: null, role: null }] };
+  }
+  return line;
+}
+
+export function convertToAmllLines(result: LyricsResult | null, romanization: RomanizationDisplay | null = null): DisplayLyricLine[] {
   if (!result || result.instrumental || !Array.isArray(result.lines) || result.lines.length === 0) {
     return [];
   }
 
   const amllLines: DisplayLyricLine[] = [];
-  const rawLines = result.lines;
+  const replace = romanization?.position === 'replace';
+  const rawLines = !romanization ? result.lines.map(withoutRomanization)
+    : replace || romanization.swap ? result.lines.map(line => {
+      const swapped = swapWithRomanization(line);
+      return replace ? withoutRomanization(swapped) : swapped;
+    })
+    : result.lines;
   let forwardBacking: { index: number; line: DisplayLyricLine } | null = null;
 
   for (let i = 0; i < rawLines.length; i++) {
@@ -109,6 +160,13 @@ export function convertToAmllLines(result: LyricsResult | null): DisplayLyricLin
     }
   }
 
+  // Ruby is AMLL's text above a word (furigana), timed and animated like the word itself.
+  if (romanization?.position === 'above') {
+    for (const line of amllLines) {
+      line.words = line.words.map(({ romanWord, ...word }) => romanWord === undefined ? word
+        : { ...word, ruby: romanWord ? [{ word: romanWord, startTime: word.startTime, endTime: word.endTime }] : [] });
+    }
+  }
   return amllLines;
 }
 
@@ -265,7 +323,8 @@ function convertLine(line: LyricsLine, nextLine: LyricsLine | undefined, index: 
         segEnd = Math.min(segEnd, lineEnd);
       }
 
-      return { word: seg.text, startTime: segStart, endTime: Math.max(segStart + MIN_SEGMENT_MS, segEnd) };
+      return { word: seg.text, startTime: segStart, endTime: Math.max(segStart + MIN_SEGMENT_MS, segEnd),
+        ...(seg.roman !== undefined ? { romanWord: seg.roman } : {}) };
     });
   } else {
     // Line timing keeps one word for the whole line; AMLL handles the rest.
@@ -279,7 +338,9 @@ function convertLine(line: LyricsLine, nextLine: LyricsLine | undefined, index: 
   return {
     words,
     translatedLyric: '',
-    romanLyric: '',
+    // Romanized words already sit under each word; a backing line split off a lead would repeat the lead's.
+    // Line-synced lines have no words, so they get the romanized line instead.
+    romanLyric: isBG || words.some((word) => word.romanWord !== undefined) ? '' : line.roman ?? '',
     startTime: actualStart,
     endTime: actualEnd,
     isBG,
