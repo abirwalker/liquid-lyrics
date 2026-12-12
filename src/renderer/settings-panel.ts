@@ -145,6 +145,7 @@ function romanizationRows(actions: SettingsActions): HTMLElement[] {
     button.type = 'button';
     button.textContent = text;
     button.addEventListener('click', () => {
+      if (position === romanizationPosition()) return;
       setRomanizationPosition(position);
       sync();
       actions.applyRomanization();
