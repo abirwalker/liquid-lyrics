@@ -1,6 +1,7 @@
 import type { LyricsQuery } from '../../types/types';
 
 const VERSION_MARKER = /\b(remix|stripped|acoustic|live|instrumental|karaoke|sped[ -]?up|slowed|rework|vip|demo|radio[ -]?edit)\b/gi;
+export const MAX_DURATION_DIFF_MS = 10000;
 
 export interface MatchCandidate {
   titles: string[];
@@ -66,6 +67,30 @@ export function hasUnexpectedVersion(requestedTitle: string, candidateTitles: st
   return candidateTitles.some(title => [...versions(title)].some(version => !requestedVersions.has(version)));
 }
 
+export function titlesMatch(
+  requestedSong: string,
+  requestedArtist: string,
+  candidateTitles: string[],
+  candidateArtists: string[],
+): boolean {
+  const queryTitle = stripTitleCredits(requestedSong, requestedArtist);
+  const candidateArtist = candidateArtists.join(', ');
+  return candidateTitles.some(title => textMatches(stripTitleCredits(title, candidateArtist), queryTitle));
+}
+
+export function anyArtistMatches(
+  requestedSong: string,
+  requestedArtist: string,
+  candidateTitles: string[],
+  candidateArtists: string[],
+): boolean {
+  const wantedArtists = [...artistNames(requestedArtist), ...titleArtistCredits(requestedSong).flatMap(artistNames)];
+  const returnedArtists = [...candidateArtists.flatMap(artistNames),
+    ...candidateTitles.flatMap(titleArtistCredits).flatMap(artistNames)];
+  return wantedArtists.some(wanted =>
+    returnedArtists.includes(wanted) || candidateTitles.some(title => containsArtist(title, wanted)));
+}
+
 export function scoreCandidate(query: LyricsQuery, candidate: MatchCandidate): number | null {
   if (query.spotifyId && candidate.spotifyIds?.includes(query.spotifyId)) return 950;
   if (hasUnexpectedVersion(query.song, candidate.titles)) return null;
@@ -89,7 +114,7 @@ export function scoreCandidate(query: LyricsQuery, candidate: MatchCandidate): n
     const difference = Math.abs(query.durationMs - candidate.durationMs);
     if (difference <= 2000) score += 80;
     else if (difference <= 4000) score += 35;
-    else if (difference > 10000) return null;
+    else if (difference > MAX_DURATION_DIFF_MS) return null;
   }
   return score;
 }

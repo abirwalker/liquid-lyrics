@@ -2,7 +2,8 @@ import type { LyricsProvider, LyricsQuery, LyricsResult } from '../../types/type
 import { hasSyncedLyrics, isRecord } from '../../types/types';
 import { fromTTML } from '../formats';
 import { cleanTitle, getPrimaryArtist } from '../cleaner';
-import { artistNames, hasUnexpectedVersion, normalizeMatchText, scoreCandidate, stripArtistCredit, stripTitleCredits, titleArtistCredits } from './matching';
+import { anyArtistMatches, artistNames, hasUnexpectedVersion, MAX_DURATION_DIFF_MS, normalizeMatchText, scoreCandidate, stripArtistCredit, stripTitleCredits, titleArtistCredits, titlesMatch } from './matching';
+import { normalizeIsrc } from '../../player/isrc';
 import { fetchFrom, ProviderUnavailable, rethrowIfUnreachable } from './request';
 
 const BINILYRICS_API = 'https://lyrics-api.binimum.org';
@@ -89,6 +90,21 @@ function isTransliteratedCollabMatch(query: LyricsQuery, item: BiniItem): boolea
   return wanted.every(name => returnedSet.has(name) || LATIN.test(name));
 }
 
+export function selectBiniIsrcItems(
+  values: unknown[],
+  query: LyricsQuery,
+): BiniItem[] {
+  // Accept an ISRC hit only when length agrees and title or artist matches, guarding against misassigned ISRCs.
+  return values.filter(isBiniItem).filter(item => {
+    if (typeof query.durationMs === 'number' && typeof item.duration === 'number' &&
+        Math.abs(query.durationMs - item.duration * 1000) > MAX_DURATION_DIFF_MS) return false;
+    const titles = [item.track_name ?? ''];
+    const artists = [item.artist_name ?? ''];
+    return titlesMatch(query.song, query.artist, titles, artists) ||
+      anyArtistMatches(query.song, query.artist, titles, artists);
+  });
+}
+
 export function selectBiniItems(
   values: unknown[],
   query: LyricsQuery,
@@ -111,69 +127,95 @@ export function createBiniLyricsProvider(): LyricsProvider {
   return {
     id: 'binilyrics',
     async fetch(query: LyricsQuery, signal?: AbortSignal): Promise<LyricsResult | null> {
+      const isrc = normalizeIsrc(query.isrc);
       const plan = createBiniSearchPlan(query);
-      if (!plan || signal?.aborted) return null;
+      if ((!isrc && !plan) || signal?.aborted) return null;
 
       const timeout = AbortSignal.timeout(18000);
       const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-      const lookup = new URL(BINILYRICS_API);
-      lookup.searchParams.set('track', plan.song);
-      lookup.searchParams.set('artist', plan.artist);
-      let found: unknown[];
-      const searchDeadline = AbortSignal.any([requestSignal, AbortSignal.timeout(5000)]);
-      try {
-        const response = await fetchFrom('binilyrics', lookup, { signal: searchDeadline, credentials: 'omit' }, signal);
-        if (!response.ok) return null;
-        const body: unknown = await response.json();
-        const results = isRecord(body) ? body.results : null;
-        if (!Array.isArray(results)) return null;
-        found = results;
-      } catch (error) {
-        rethrowIfUnreachable('binilyrics', error, searchDeadline, signal);
-        return null;
-      }
-
       let lineFallback: LyricsResult | null = null;
       let staticFallback: LyricsResult | null = null;
       const seen = new Set<string>();
       const failedOrigins = new Set<string>();
       let attempted = 0;
 
-      for (const item of selectBiniItems(found, query)) {
-        if (requestSignal.aborted) break;
-        let url: URL;
-        try {
-          url = new URL(item.lyricsUrl ?? '');
-        } catch {
-          continue;
-        }
-        if (url.protocol !== 'https:' || url.username || url.password) continue;
-        if (failedOrigins.has(url.origin) || seen.has(url.href)) continue;
-        if (attempted >= 3) break;
-        seen.add(url.href);
-        attempted++;
-        const deadline = AbortSignal.any([requestSignal, AbortSignal.timeout(5000)]);
-        let lyricsResponse: Response;
-        try {
-          lyricsResponse = await fetchFrom('binilyrics', url, { signal: deadline, credentials: 'omit' }, signal);
-        } catch {
+      const tryItems = async (items: BiniItem[]): Promise<LyricsResult | null> => {
+        for (const item of items) {
           if (requestSignal.aborted) break;
-          failedOrigins.add(url.origin);
-          continue;
-        }
-        if (!lyricsResponse.ok) continue;
-        try {
-          const result = adaptBiniLyrics(await lyricsResponse.text());
-          if (requestSignal.aborted) break;
-          if (result) {
-            if (result.lines.some(line => line.timing === 'word')) return result;
-            if (hasSyncedLyrics(result)) lineFallback ??= result;
-            else staticFallback ??= result;
+          let url: URL;
+          try {
+            url = new URL(item.lyricsUrl ?? '');
+          } catch {
+            continue;
           }
-        } catch {
-          if (requestSignal.aborted) break;
+          if (url.protocol !== 'https:' || url.username || url.password) continue;
+          if (failedOrigins.has(url.origin) || seen.has(url.href)) continue;
+          if (attempted >= 3) break;
+          seen.add(url.href);
+          attempted++;
+          const deadline = AbortSignal.any([requestSignal, AbortSignal.timeout(5000)]);
+          let lyricsResponse: Response;
+          try {
+            lyricsResponse = await fetchFrom('binilyrics', url, { signal: deadline, credentials: 'omit' }, signal);
+          } catch {
+            if (requestSignal.aborted) break;
+            failedOrigins.add(url.origin);
+            continue;
+          }
+          if (!lyricsResponse.ok) continue;
+          try {
+            const result = adaptBiniLyrics(await lyricsResponse.text());
+            if (requestSignal.aborted) break;
+            if (result) {
+              if (result.lines.some(line => line.timing === 'word')) return result;
+              if (hasSyncedLyrics(result)) lineFallback ??= result;
+              else staticFallback ??= result;
+            }
+          } catch {
+            if (requestSignal.aborted) break;
+          }
+        }
+        return null;
+      };
+
+      const searchBini = async (lookup: URL): Promise<unknown[] | null> => {
+        const searchDeadline = AbortSignal.any([requestSignal, AbortSignal.timeout(5000)]);
+        try {
+          const response = await fetchFrom('binilyrics', lookup, { signal: searchDeadline, credentials: 'omit' }, signal);
+          if (!response.ok) return null;
+          const body: unknown = await response.json();
+          const results = isRecord(body) ? body.results : null;
+          return Array.isArray(results) ? results : null;
+        } catch (error) {
+          if (lineFallback || staticFallback) return null;
+          rethrowIfUnreachable('binilyrics', error, searchDeadline, signal);
+          return null;
+        }
+      };
+
+      if (isrc) {
+        const isrcLookup = new URL(BINILYRICS_API);
+        isrcLookup.searchParams.set('isrc', isrc);
+        const isrcFound = await searchBini(isrcLookup);
+        if (signal?.aborted) return null;
+        if (isrcFound) {
+          const wordResult = await tryItems(selectBiniIsrcItems(isrcFound, query));
+          if (wordResult || signal?.aborted) return wordResult;
         }
       }
+
+      if (plan && !requestSignal.aborted && !failedOrigins.size) {
+        const lookup = new URL(BINILYRICS_API);
+        lookup.searchParams.set('track', plan.song);
+        lookup.searchParams.set('artist', plan.artist);
+        const found = await searchBini(lookup);
+        if (signal?.aborted) return null;
+        if (found) {
+          const wordResult = await tryItems(selectBiniItems(found, query));
+          if (wordResult || signal?.aborted) return wordResult;
+        }
+      }
+
       if (signal?.aborted) return null;
       const best = lineFallback ?? staticFallback;
       // The search found the song, so a lyric file that failed to download is an outage, not a miss.

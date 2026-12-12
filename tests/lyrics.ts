@@ -2,7 +2,7 @@ import { adaptLyricsPlus, createLyricsPlusProvider } from '../src/lyrics/provide
 import { adaptLrclib, createLrclibProvider } from '../src/lyrics/providers/lrclib';
 import { adaptSpotifyLyrics, createSpotifyLyricsProvider } from '../src/lyrics/providers/spotify';
 import { createAmllProvider } from '../src/lyrics/providers/amll';
-import { createBiniLyricsProvider, createBiniSearchPlan, selectBiniItems } from '../src/lyrics/providers/binilyrics';
+import { createBiniLyricsProvider, createBiniSearchPlan, selectBiniIsrcItems, selectBiniItems } from '../src/lyrics/providers/binilyrics';
 import { scoreCandidate } from '../src/lyrics/providers/matching';
 import { ProviderUnavailable } from '../src/lyrics/providers/request';
 import { fromLRC, fromPlain, fromTTML } from '../src/lyrics/formats';
@@ -11,7 +11,8 @@ import type { LyricsResult as Lyrics, LyricsProvider } from '../src/types/types'
 import { fetchLyricsChain, createDefaultChain, fetchLyrics } from '../src/lyrics/chain';
 import { LyricsCache, MemoryCache, IndexedDbStorage, getCacheKeys, normalizeString } from '../src/storage/cache';
 import { setMarkedInstrumental } from '../src/storage/instrumental-marks';
-import { extractQuery } from '../src/player/listener';
+import { createLyricsController, extractQuery } from '../src/player/listener';
+import { createSpotifyIsrcLookup, spotifyIdToGid } from '../src/player/isrc';
 import { cleanTitle, createCleanQuery } from '../src/lyrics/cleaner';
 import { enableLLDebug, isDebugLogging } from '../src/utils/logger';
 import { runBudgetChecks } from './request-budget';
@@ -1233,6 +1234,332 @@ export async function runBoundaryChecks() {
     check(await createLyricsPlusProvider().fetch({ song: 'Blinding Lights', artist: 'The Weeknd', durationMs: 200040 }) === null &&
       lpTitles.length === 1,
     'LyricsPlus does not retry titles without apostrophes');
+
+    // Spotify ID -> 32-char hex GID conversion and ISRC metadata lookup
+    check(spotifyIdToGid('3USxtqRwSYz57Ewm6wWRMp') === '80b6c2d81af44f3294445e71ab20b87d' &&
+      spotifyIdToGid('3ZuODl7QqOQWVAOrLZJOsU') === '83292f8073ec40179aa882392b403510' &&
+      spotifyIdToGid('') === null &&
+      spotifyIdToGid('track123') === null &&
+      spotifyIdToGid('zzzzzzzzzzzzzzzzzzzzzz') === null,
+    'Spotify track ID converts to its exact 32-char hex GID and rejects invalid IDs');
+
+    let isrcMetaCalls = 0;
+    let isrcMetaPath = '';
+    let isrcMetaAccept = '';
+    const isrcLookup = createSpotifyIsrcLookup(() => ({
+      build() {
+        const req = {
+          withHost() { return req; },
+          withPath(path: string) { isrcMetaPath = path; return req; },
+          withHeaders(headers: Iterable<[string, string]>) {
+            for (const [k, v] of headers) if (k.toLowerCase() === 'accept') isrcMetaAccept = v;
+            return req;
+          },
+          withQueryParameters() { return req; },
+          withEndpointIdentifier() { return req; },
+          withAbortSignal() { return req; },
+          async send() {
+            isrcMetaCalls++;
+            return { status: 200, body: { name: 'Heat Waves', external_id: [{ type: 'isrc', id: 'GBUM72000433' }] } };
+          },
+        };
+        return req;
+      },
+    }));
+    const firstIsrc = await isrcLookup('3USxtqRwSYz57Ewm6wWRMp');
+    const cachedIsrc = isrcLookup('3USxtqRwSYz57Ewm6wWRMp');
+    check(firstIsrc === 'GBUM72000433' && cachedIsrc === 'GBUM72000433' && isrcMetaCalls === 1 &&
+      isrcMetaPath === '/metadata/4/track/80b6c2d81af44f3294445e71ab20b87d' && isrcMetaAccept === 'application/json',
+    'Spotify ISRC lookup requests JSON metadata by GID and caches the result');
+
+    const failingIsrcLookup = createSpotifyIsrcLookup(() => ({
+      build() {
+        const req = {
+          withHost() { return req; },
+          withPath() { return req; },
+          withHeaders() { return req; },
+          withQueryParameters() { return req; },
+          withEndpointIdentifier() { return req; },
+          withAbortSignal() { return req; },
+          async send() { throw new Error('offline'); },
+        };
+        return req;
+      },
+    }));
+    check((await failingIsrcLookup('3USxtqRwSYz57Ewm6wWRMp')) === undefined,
+      'Failed Spotify ISRC metadata lookup resolves to undefined without throwing');
+
+    const silentLogger = { info() {}, error() {} };
+    let resolverCalls = 0;
+    const seenIsrcs: Array<string | undefined> = [];
+    const isrcController = createLyricsController(async q => {
+      seenIsrcs.push(q.isrc);
+      return null;
+    }, {
+      logger: silentLogger,
+      resolveIsrc: async () => { resolverCalls++; return 'USUM72308543'; },
+    });
+    await isrcController.onTrackChange({ uri: 'spotify:local:Artist:Album:Local+Song:180', name: 'Local Song', artists: [{ name: 'Artist' }] });
+    await isrcController.onTrackChange({ uri: 'spotify:episode:512ojhOuo1ktJprKbVcKyQ', name: 'Podcast Ep', artists: [{ name: 'Host' }] });
+    check(resolverCalls === 0 && seenIsrcs.every(value => value === undefined),
+      'Local files and podcasts skip Spotify ISRC lookup');
+    await isrcController.onTrackChange({ uri: 'spotify:track:3USxtqRwSYz57Ewm6wWRMp', name: 'Calling', artists: [{ name: 'Metro Boomin' }] });
+    check(resolverCalls === 1 && seenIsrcs.at(-1) === 'USUM72308543',
+      'Track controller attaches resolved ISRC to LyricsQuery before fetching lyrics');
+    isrcController.destroy();
+
+    const failingController = createLyricsController(async q => {
+      seenIsrcs.push(q.isrc);
+      return null;
+    }, {
+      logger: silentLogger,
+      resolveIsrc: async () => { throw new Error('metadata failed'); },
+    });
+    await failingController.onTrackChange({ uri: 'spotify:track:3USxtqRwSYz57Ewm6wWRMp', name: 'Calling', artists: [{ name: 'Metro Boomin' }] });
+    check(seenIsrcs.at(-1) === undefined, 'ISRC lookup failure leaves query without ISRC and still fetches lyrics');
+    failingController.destroy();
+
+    // Recorded BiniLyrics ?isrc= responses (no live calls)
+    const recordedCallingIsrcHit = {
+      results: [{
+        album_name: 'METRO BOOMIN PRESENTS SPIDER-MAN: ACROSS THE SPIDER-VERSE (SOUNDTRACK FROM AND INSPIRED BY THE MOTION PICTURE)',
+        artist_name: 'Metro Boomin, Swae Lee, NAV',
+        duration: 219,
+        id: 'USUM72308543',
+        isrc: 'USUM72308543',
+        lyricsUrl: 'https://lrc.red/s/USUM72308543.ttml',
+        timing_type: 'word',
+        track_name: 'Calling (feat. A Boogie wit da Hoodie) [Spider-Man: Across the Spider-Verse]',
+      }],
+      source: 'HIT-LRC-RED',
+      total: 1,
+    };
+    const recordedIsrcMiss = { results: [], source: 'MISS-LRC-RED', total: 0 };
+    const wordTtml = '<tt><p begin="1" end="2"><span begin="1" end="2">Metro!</span></p></tt>';
+    const lineTtml = '<tt><p begin="1" end="2">Line only</p></tt>';
+
+    check(selectBiniIsrcItems(recordedCallingIsrcHit.results, { ...callingFull, isrc: 'USUM72308543' }).length === 1 &&
+      selectBiniIsrcItems(recordedCallingIsrcHit.results, { ...callingFull, isrc: 'USUM72308543', durationMs: 245000 }).length === 0 &&
+      selectBiniIsrcItems([{ ...recordedCallingIsrcHit.results[0], artist_name: 'メトロ・ブーミン' }],
+        { ...callingFull, isrc: 'USUM72308543' }).length === 1 &&
+      selectBiniIsrcItems([{ ...recordedCallingIsrcHit.results[0], track_name: 'すずめ (feat. 十明)', artist_name: 'RADWIMPS', duration: 236 }],
+        { song: 'Suzume (feat. Toaka)', artist: 'RADWIMPS, Toaka', durationMs: 236391, isrc: 'JPV972200075' }).length === 1 &&
+      selectBiniIsrcItems([{ ...recordedCallingIsrcHit.results[0], track_name: 'Completely Different Song', artist_name: 'Unrelated Artist' }],
+        { ...callingFull, isrc: 'USUM72308543' }).length === 0,
+    'ISRC hit requires matching length plus either matching title or matching artist');
+
+    const isrcCalls: URL[] = [];
+    globalThis.fetch = async input => {
+      const url = new URL(String(input));
+      isrcCalls.push(url);
+      if (url.hostname === 'lyrics-api.binimum.org' && url.searchParams.has('isrc')) {
+        return Response.json({
+          ...recordedCallingIsrcHit,
+          results: [{
+            ...recordedCallingIsrcHit.results[0],
+            track_name: 'Completely Different Song',
+            artist_name: 'Unrelated Artist',
+            lyricsUrl: 'https://lrc.red/s/WRONG0000001.ttml',
+          }],
+        });
+      }
+      if (url.hostname === 'lyrics-api.binimum.org' && url.searchParams.has('track')) {
+        return Response.json(recordedCallingIsrcHit);
+      }
+      if (url.href === 'https://lrc.red/s/USUM72308543.ttml') return new Response(wordTtml);
+      throw new Error(`Mismatched ISRC file should not download: ${url}`);
+    };
+    const isrcWrongSongFallback = await createBiniLyricsProvider().fetch({ ...callingFull, isrc: 'USUM72308543' });
+    check(isrcWrongSongFallback?.lines[0].timing === 'word' &&
+      !isrcCalls.some(url => url.href === 'https://lrc.red/s/WRONG0000001.ttml') &&
+      isrcCalls.some(url => url.searchParams.has('track')),
+    'Same-length wrong-song ISRC hit is rejected and falls through to name search');
+
+    isrcCalls.length = 0;
+    globalThis.fetch = async input => {
+      const url = new URL(String(input));
+      isrcCalls.push(url);
+      if (url.hostname === 'lyrics-api.binimum.org' && url.searchParams.get('isrc') === 'USUM72308543') {
+        return Response.json(recordedCallingIsrcHit);
+      }
+      if (url.href === 'https://lrc.red/s/USUM72308543.ttml') return new Response(wordTtml);
+      throw new Error(`Unexpected request on word ISRC hit: ${url}`);
+    };
+    const isrcWordResult = await createBiniLyricsProvider().fetch({ ...callingFull, isrc: 'USUM72308543' });
+    check(isrcWordResult?.lines[0].timing === 'word' && isrcCalls.length === 2 &&
+      isrcCalls[0].searchParams.get('isrc') === 'USUM72308543' &&
+      !isrcCalls.some(url => url.searchParams.has('track')),
+    'Bini ISRC word hit stops early without running name search');
+
+    isrcCalls.length = 0;
+    globalThis.fetch = async input => {
+      const url = new URL(String(input));
+      isrcCalls.push(url);
+      if (url.hostname === 'lyrics-api.binimum.org' && url.searchParams.has('isrc')) {
+        return Response.json(recordedCallingIsrcHit);
+      }
+      if (url.hostname === 'lyrics-api.binimum.org' && url.searchParams.has('track')) {
+        return Response.json({ results: [{
+          ...recordedCallingIsrcHit.results[0],
+          lyricsUrl: 'https://lrc.red/s/USUM72308543-word.ttml',
+        }] });
+      }
+      if (url.href === 'https://lrc.red/s/USUM72308543.ttml') return new Response(lineTtml);
+      if (url.href === 'https://lrc.red/s/USUM72308543-word.ttml') return new Response(wordTtml);
+      return new Response(null, { status: 404 });
+    };
+    const isrcLineUpgraded = await createBiniLyricsProvider().fetch({ ...callingFull, isrc: 'USUM72308543' });
+    check(isrcLineUpgraded?.lines[0].timing === 'word' &&
+      isrcCalls.some(url => url.searchParams.has('isrc')) &&
+      isrcCalls.some(url => url.searchParams.has('track')),
+    'Bini line-only ISRC hit still runs name search and upgrades to word timing');
+
+    isrcCalls.length = 0;
+    globalThis.fetch = async input => {
+      const url = new URL(String(input));
+      isrcCalls.push(url);
+      if (url.hostname === 'lyrics-api.binimum.org' && url.searchParams.has('isrc')) {
+        return Response.json(recordedCallingIsrcHit);
+      }
+      if (url.hostname === 'lyrics-api.binimum.org' && url.searchParams.has('track')) {
+        return Response.json({ results: [] });
+      }
+      if (url.href === 'https://lrc.red/s/USUM72308543.ttml') return new Response(lineTtml);
+      return new Response(null, { status: 404 });
+    };
+    const isrcLineKept = await createBiniLyricsProvider().fetch({ ...callingFull, isrc: 'USUM72308543' });
+    check(isrcLineKept?.lines[0].timing === 'line' &&
+      isrcCalls.some(url => url.searchParams.has('track')),
+    'Bini line-only ISRC hit is kept as fallback when name search misses');
+
+    isrcCalls.length = 0;
+    globalThis.fetch = async input => {
+      const url = new URL(String(input));
+      isrcCalls.push(url);
+      if (url.hostname === 'lyrics-api.binimum.org' && url.searchParams.has('isrc')) {
+        return Response.json(recordedIsrcMiss);
+      }
+      if (url.hostname === 'lyrics-api.binimum.org' && url.searchParams.has('track')) {
+        return Response.json(recordedCallingIsrcHit);
+      }
+      if (url.href === 'https://lrc.red/s/USUM72308543.ttml') return new Response(wordTtml);
+      return new Response(null, { status: 404 });
+    };
+    const isrcMissFallback = await createBiniLyricsProvider().fetch({ ...callingFull, isrc: 'ZZAAA0000000' });
+    check(isrcMissFallback?.lines[0].timing === 'word' &&
+      isrcCalls[0].searchParams.get('isrc') === 'ZZAAA0000000' &&
+      isrcCalls[1].searchParams.has('track'),
+    'Recorded MISS-LRC-RED ISRC response falls through to Bini name search');
+
+    isrcCalls.length = 0;
+    globalThis.fetch = async input => {
+      const url = new URL(String(input));
+      isrcCalls.push(url);
+      if (url.hostname === 'lyrics-api.binimum.org' && url.searchParams.has('isrc')) {
+        return Response.json(recordedCallingIsrcHit);
+      }
+      if (url.hostname === 'lyrics-api.binimum.org' && url.searchParams.has('track')) {
+        return Response.json({ results: [{
+          ...recordedCallingIsrcHit.results[0],
+          duration: 245,
+          lyricsUrl: 'https://lrc.red/s/USUM72308543-alt.ttml',
+        }] });
+      }
+      if (url.href === 'https://lrc.red/s/USUM72308543-alt.ttml') return new Response(wordTtml);
+      throw new Error(`Length-mismatched ISRC file should not download: ${url}`);
+    };
+    const isrcLengthFallback = await createBiniLyricsProvider().fetch({ ...callingFull, isrc: 'USUM72308543', durationMs: 245000 });
+    check(isrcLengthFallback?.lines[0].timing === 'word' &&
+      !isrcCalls.some(url => url.href === 'https://lrc.red/s/USUM72308543.ttml') &&
+      isrcCalls.some(url => url.searchParams.has('track')),
+    'Length-mismatched ISRC hit is rejected without downloading TTML and falls through to name search');
+
+    const recordedIsrcCases = [
+      {
+        label: 'Wake Me Up passes ISRC check despite Radio Edit version marker',
+        query: { song: 'Wake Me Up', artist: 'Avicii', album: 'True', durationMs: 247427, isrc: 'SEUM71301326' },
+        response: {
+          results: [{
+            album_name: 'True',
+            artist_name: 'Avicii',
+            duration: 247,
+            id: 'SEUM71301326',
+            isrc: 'SEUM71301326',
+            lyricsUrl: 'https://lrc.red/s/SEUM71301326.ttml',
+            timing_type: 'word',
+            track_name: 'Wake Me Up (Radio Edit)',
+          }],
+          source: 'HIT-LRC-RED',
+          total: 1,
+        },
+      },
+      {
+        label: 'Let Me Go passes ISRC check despite WATT vs Andrew Watt artist alias',
+        query: {
+          song: 'Let Me Go (with Alesso, Florida Georgia Line & watt)',
+          artist: 'Hailee Steinfeld, Alesso, Florida Georgia Line, WATT',
+          album: 'Let Me Go',
+          durationMs: 174800,
+          isrc: 'USUM71709685',
+        },
+        response: {
+          results: [{
+            album_name: 'Midnight Hour - EP',
+            artist_name: 'Hailee Steinfeld, Alesso',
+            duration: 175,
+            id: 'USUM71709685',
+            isrc: 'USUM71709685',
+            lyricsUrl: 'https://lrc.red/s/USUM71709685.ttml',
+            timing_type: 'word',
+            track_name: 'Let Me Go (feat. Florida Georgia Line & Andrew Watt)',
+          }],
+          source: 'HIT-LRC-RED',
+          total: 1,
+        },
+      },
+      {
+        label: 'Flower In A Hurricane passes ISRC check with feat. credits, [From GTAVI: ...] and extra soundtrack artist',
+        query: {
+          song: 'Flower In A Hurricane (feat. Tame Impala, SZA & King Gizzard & The Lizard Wizard) [From GTAVI: The Official Soundtrack]',
+          artist: 'Justice, Tame Impala, SZA, Grand Theft Auto VI, King Gizzard & The Lizard Wizard',
+          album: 'Flower In A Hurricane [from GTAVI]',
+          durationMs: 225000,
+          isrc: 'FR6P12602660',
+        },
+        response: {
+          results: [{
+            album_name: 'Flower In A Hurricane [from GTAVI] - Single',
+            artist_name: 'Justice, Tame Impala, SZA & King Gizzard & The Lizard Wizard',
+            duration: 225,
+            id: 'FR6P12602660',
+            isrc: 'FR6P12602660',
+            lyricsUrl: 'https://lrc.red/s/FR6P12602660.ttml',
+            timing_type: 'word',
+            track_name: 'Flower In A Hurricane [from GTAVI]',
+          }],
+          source: 'HIT-LRC-RED',
+          total: 1,
+        },
+      },
+    ];
+    for (const recorded of recordedIsrcCases) {
+      isrcCalls.length = 0;
+      const expectedTtmlUrl = recorded.response.results[0].lyricsUrl;
+      globalThis.fetch = async input => {
+        const url = new URL(String(input));
+        isrcCalls.push(url);
+        if (url.hostname === 'lyrics-api.binimum.org' && url.searchParams.get('isrc') === recorded.query.isrc) {
+          return Response.json(recorded.response);
+        }
+        if (url.href === expectedTtmlUrl) return new Response(wordTtml);
+        throw new Error(`Unexpected request for ${recorded.label}: ${url}`);
+      };
+      const matched = await createBiniLyricsProvider().fetch(recorded.query);
+      check(matched?.lines[0].timing === 'word' && isrcCalls.length === 2 &&
+        isrcCalls[0].searchParams.get('isrc') === recorded.query.isrc &&
+        !isrcCalls.some(url => url.searchParams.has('track')),
+      recorded.label);
+    }
     check(selectBiniItems(heatCatalog, heatSolo).map(item => item.isrc).join() === 'heat-fixture-0',
       'Identical Heat Waves titles and durations keep the solo recording distinct');
     check(selectBiniItems(heatCatalog, heatFeatured).map(item => item.isrc).join() === 'heat-fixture-1',
