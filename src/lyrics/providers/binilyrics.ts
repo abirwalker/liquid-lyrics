@@ -35,7 +35,11 @@ export function adaptBiniLyrics(ttml: unknown): LyricsResult | null {
 }
 
 export function createBiniSearchPlan(query: LyricsQuery): BiniSearchPlan | null {
-  const song = cleanTitle(query.song?.trim() ?? '');
+  // Bini finds nothing when the title has an apostrophe of either kind; a space in its place finds the song.
+  const song = cleanTitle(query.song?.trim() ?? '')
+    .replace(/['’‘]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const artist = getPrimaryArtist(query.artist?.trim() ?? '');
   if (!song || !artist) return null;
   return { song, artist };
