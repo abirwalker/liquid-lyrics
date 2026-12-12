@@ -188,6 +188,17 @@ function emphasisFixture(): LyricsResult {
     line(16000, [['Is ', 300], ['that ', 300], ['a ', 300], ['com', 300], ['pro', 300], ['mise?', 1400]]),
   ] };
 }
+function romanizedFixture(): LyricsResult {
+  return { source: 'binilyrics', instrumental: false, romanization: 'apple', lines: [
+    { text: '君の', timing: 'word', startMs: 1000, endMs: 3000, agent: null, roman: 'kimi no', segments: [
+      { text: '君', startMs: 1000, endMs: 2000, role: null, roman: 'kimi' },
+      { text: 'の', startMs: 2000, endMs: 3000, role: null, roman: 'no' },
+    ] },
+    { text: '空へ', timing: 'line', startMs: 3500, endMs: 6000, agent: null, roman: 'sora e', segments: [
+      { text: '空へ', startMs: null, endMs: null, role: null },
+    ] },
+  ] };
+}
 view.mount();
 view.setLyrics(fixture());
 
@@ -215,9 +226,9 @@ function measure() {
 
 Object.assign(window, { fixture: {
   view, fixture, spotifyInterludeFixture, backgroundFixture, overlappingTaggedBackingFixture, bracketFixture, sunflowerFixture, standaloneBackingFixture,
-  forwardBackingFixture, rockabyeShapeFixture, pausedBackingFixture, emphasisFixture,
+  forwardBackingFixture, rockabyeShapeFixture, pausedBackingFixture, emphasisFixture, romanizedFixture,
   measure, seeks, visibility, closeSettings,
-  openSettings: () => openSettings({ version: '1.0.0', reloadLyrics: () => {}, showWhatsNew: () => {}, applyRomanization: () => {} }),
+  openSettings: () => openSettings({ version: '1.0.0', reloadLyrics: () => {}, showWhatsNew: () => {}, applyRomanization: () => view.refreshRomanization() }),
   setProgress: (time: number) => { progress = time; autoAdvanceBase = time; autoAdvanceStart = performance.now(); },
   setAutoAdvance: (enabled: boolean) => {
     if (autoAdvance && playing && !enabled) {

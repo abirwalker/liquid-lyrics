@@ -672,7 +672,8 @@ export class LyricsView {
 
   /** Shows the current lyrics again after the romanization setting changes. */
   public refreshRomanization() {
-    if (this.creditResult) this.setLyrics(this.creditResult);
+    // Tracks without romanization render identically, so rebuilding them only resets scroll and animations.
+    if (this.creditResult?.romanization) this.setLyrics(this.creditResult);
   }
 
   private refreshBackingCues() {

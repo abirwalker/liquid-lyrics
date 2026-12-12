@@ -1302,6 +1302,61 @@ try {
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`),true,'browser exit restores main view');
   assert.equal(await evaluate("document.querySelector('.ll-settings-backdrop')?.parentElement===document.body"),true,'open settings move out when full screen ends');
   await evaluate('fixture.closeSettings()');
+  // Toggling romanization settings must leave non-romanized songs untouched, while still updating romanized ones.
+  await evaluate(`(() => {
+    localStorage.removeItem('liquid-lyrics:romanization');
+    localStorage.removeItem('liquid-lyrics:romanization-position');
+    localStorage.removeItem('liquid-lyrics:romanization-swap');
+    fixture.view.setLyrics(fixture.fixture('word'));
+    fixture.setProgress(12500);
+  })()`);
+  await until("!!document.querySelector('.FmKaba_lyricLine:has(.FmKaba_lyricMainLine)')");
+  await evaluate(`(() => {
+    window.__romanCheckLine = document.querySelector('.FmKaba_lyricLine:has(.FmKaba_lyricMainLine)');
+    window.__romanCheckGroup = fixture.view.player.currentLyricGroups[0];
+    fixture.openSettings();
+    const rowSwitch = label => [...document.querySelectorAll('.ll-settings-row')]
+      .find(row => row.querySelector('.ll-settings-label')?.textContent === label)
+      .querySelector('.ll-settings-switch');
+    const positionButton = label => [...document.querySelectorAll('.ll-settings-segmented button')]
+      .find(button => button.textContent === label);
+    rowSwitch('Show romanization').click();
+    window.__romanSavedOff = localStorage.getItem('liquid-lyrics:romanization');
+    rowSwitch('Show romanization').click();
+    positionButton('Above').click();
+    positionButton('Below').click();
+    rowSwitch('Romanization as main lyrics').click();
+    rowSwitch('Romanization as main lyrics').click();
+  })()`);
+  assert.equal(await evaluate('window.__romanSavedOff'), 'off', 'romanization setting still saves on non-romanized tracks');
+  assert.equal(await evaluate("document.querySelector('.FmKaba_lyricLine:has(.FmKaba_lyricMainLine)') === window.__romanCheckLine && fixture.view.player.currentLyricGroups[0] === window.__romanCheckGroup"),
+    true, 'toggling romanization on a non-romanized track does not rebuild lyrics');
+  await evaluate('fixture.view.setLyrics(fixture.romanizedFixture()); fixture.setProgress(1500)');
+  await until("fixture.view.player.currentLyricGroups[0]?.mainLine.getLine().words[0]?.romanWord === 'kimi'");
+  await evaluate(`(() => {
+    window.__romanizedLineBefore = document.querySelector('.FmKaba_lyricLine:has(.FmKaba_lyricMainLine)');
+    [...document.querySelectorAll('.ll-settings-segmented button')].find(button => button.textContent === 'Below').click();
+  })()`);
+  assert.equal(await evaluate("document.querySelector('.FmKaba_lyricLine:has(.FmKaba_lyricMainLine)') === window.__romanizedLineBefore"),
+    true, 'clicking the active romanization position does not rebuild lyrics');
+  await evaluate(`[...document.querySelectorAll('.ll-settings-segmented button')].find(button => button.textContent === 'Above').click()`);
+  assert.equal(await evaluate("fixture.view.player.currentLyricGroups[0]?.mainLine.getLine().words[0]?.ruby?.[0]?.word"),
+    'kimi', 'changing romanization position rebuilds romanized lyrics');
+  await evaluate(`[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Show romanization').querySelector('.ll-settings-switch').click()`);
+  assert.equal(await evaluate("fixture.view.player.currentLyricGroups[0]?.mainLine.getLine().words[0]?.ruby"),
+    undefined, 'turning romanization off removes it from romanized lyrics');
+  assert.equal(await evaluate("document.querySelector('.ll-credits')?.textContent.includes('Romanization by Apple Music')"),
+    false, 'turning romanization off removes the Apple Music romanization credit');
+  await evaluate(`(() => {
+    delete window.__romanCheckLine;
+    delete window.__romanCheckGroup;
+    delete window.__romanSavedOff;
+    delete window.__romanizedLineBefore;
+    localStorage.removeItem('liquid-lyrics:romanization');
+    localStorage.removeItem('liquid-lyrics:romanization-position');
+    localStorage.removeItem('liquid-lyrics:romanization-swap');
+    fixture.closeSettings();
+  })()`);
   // The app checks below are not about the update notice, which would cover them and take Escape.
   // A seen version above every test build keeps it away until its own checks.
   const seenVersion = "localStorage.getItem('liquid-lyrics:seen-version')";
