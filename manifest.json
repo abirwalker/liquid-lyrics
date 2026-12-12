@@ -1,7 +1,7 @@
 {
   "name": "Liquid Lyrics",
   "description": "An Apple Music-inspired lyrics view for Spotify, with word-by-word highlighting, backing vocals and an animated background.",
-  "preview": "docs/preview.gif",
+  "preview": "docs/preview.webp",
   "main": "Extension/Build/loader.js",
   "readme": "README.md",
   "authors": [

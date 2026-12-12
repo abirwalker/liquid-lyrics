@@ -9,7 +9,7 @@ if (pkg.name !== 'liquid-lyrics' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(
 const manifest = {
   name: 'Liquid Lyrics',
   description: 'An Apple Music-inspired lyrics view for Spotify, with word-by-word highlighting, backing vocals and an animated background.',
-  preview: 'docs/preview.gif',
+  preview: 'docs/preview.webp',
   main: 'Extension/Build/loader.js',
   readme: 'README.md',
   authors: [{ name: 'abirwalker', url: 'https://github.com/abirwalker' }],
