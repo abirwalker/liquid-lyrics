@@ -1,7 +1,7 @@
 import type { LyricsLine, LyricsProvider, LyricsQuery, LyricsResult, LyricsSegment } from '../../types/types';
 import { isRecord, isValidResult, normalizeCollapsedTiming, getSongwriters } from '../../types/types';
 import { cleanTitle, getPrimaryArtist } from '../cleaner';
-import { normalizeMatchText, scoreCandidate } from './matching';
+import { normalizeMatchText, scoreCandidate, stripArtistCredit } from './matching';
 import { fetchFrom, rethrowIfUnreachable } from './request';
 
 const API = 'https://lyricsplus.binimum.org/v2/lyrics/get';
@@ -80,15 +80,10 @@ function matchesBroadResult(
       Math.abs(actualDurationMs - expectedDurationMs) <= 4000));
 }
 
-function stripArtistCredit(song: string, artist: string): string {
-  const credit = /\s+\(([^()]+)\)$/.exec(song);
-  if (!credit) return song;
-  const splitArtists = (value: string) => value.split(/\s*(?:,|&|;|\b(?:feat|ft|with)\.?\s+)\s*/i)
-    .map(normalizeMatchText).filter(Boolean);
-  const artists = splitArtists(artist);
-  const credited = splitArtists(credit[1]);
-  return credited.length > 0 && credited.every(name => artists.includes(name))
-    ? song.slice(0, credit.index).trim() : song;
+function alternateApostropheTitle(title: string): string | null {
+  if (/[’‘]/.test(title)) return title.replace(/[’‘]/g, "'");
+  if (title.includes("'")) return title.replace(/'/g, '’');
+  return null;
 }
 
 function lookupTitle(song: string, album: string | undefined, artist: string): string {
@@ -115,18 +110,26 @@ export function createLyricsPlusProvider(): LyricsProvider {
       const title = lookupTitle(query.song, query.album, query.artist);
       const artist = getPrimaryArtist(query.artist.trim());
       if (!title || !artist || signal?.aborted) return null;
-      const params = new URLSearchParams({ title, artist });
+      const originalTitle = stripArtistCredit(query.song, query.artist);
       const expectedDurationMs = typeof query.durationMs === 'number' &&
         Number.isFinite(query.durationMs) && query.durationMs > 0
         ? query.durationMs : null;
       const deadline = signal ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000);
-      try {
+      const lookup = async (candidateTitle: string): Promise<LyricsResult | null> => {
+        const params = new URLSearchParams({ title: candidateTitle, artist });
         const response = await fetchFrom('lyricsplus', `${API}?${params}`, { signal: deadline, credentials: 'omit' }, signal);
         if (!response.ok) return null;
         const body: unknown = await response.json();
-        if (!matchesBroadResult(body, title, stripArtistCredit(query.song, query.artist), query.artist, expectedDurationMs)) return null;
+        if (!matchesBroadResult(body, candidateTitle, originalTitle, query.artist, expectedDurationMs)) return null;
         const result = adaptLyricsPlus(body, query);
         return deadline.aborted ? null : result;
+      };
+      try {
+        const first = await lookup(title);
+        if (first || deadline.aborted) return first;
+        // Apple titles in LyricsPlus mix ASCII and curly apostrophes, so retry once with the other form on a miss.
+        const alternate = alternateApostropheTitle(title);
+        return alternate ? await lookup(alternate) : null;
       } catch (error) {
         rethrowIfUnreachable('lyricsplus', error, deadline, signal);
         return null;

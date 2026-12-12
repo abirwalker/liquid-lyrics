@@ -2,7 +2,7 @@ import type { LyricsProvider, LyricsQuery, LyricsResult } from '../../types/type
 import { hasSyncedLyrics, isRecord } from '../../types/types';
 import { fromTTML } from '../formats';
 import { cleanTitle, getPrimaryArtist } from '../cleaner';
-import { normalizeMatchText, scoreCandidate, titleArtistCredits } from './matching';
+import { artistNames, hasUnexpectedVersion, normalizeMatchText, scoreCandidate, stripArtistCredit, stripTitleCredits, titleArtistCredits } from './matching';
 import { fetchFrom, ProviderUnavailable, rethrowIfUnreachable } from './request';
 
 const BINILYRICS_API = 'https://lyrics-api.binimum.org';
@@ -35,7 +35,11 @@ export function adaptBiniLyrics(ttml: unknown): LyricsResult | null {
 }
 
 export function createBiniSearchPlan(query: LyricsQuery): BiniSearchPlan | null {
-  const song = cleanTitle(query.song?.trim() ?? '');
+  // Bini finds nothing when the title has an apostrophe of either kind; a space in its place finds the song.
+  const song = cleanTitle(stripArtistCredit(query.song?.trim() ?? '', query.artist?.trim() ?? ''))
+    .replace(/['’‘]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const artist = getPrimaryArtist(query.artist?.trim() ?? '');
   if (!song || !artist) return null;
   return { song, artist };
@@ -55,6 +59,36 @@ function isTransliteratedSoloMatch(query: LyricsQuery, item: BiniItem): boolean 
     Math.abs(query.durationMs - item.duration * 1000) <= 2000;
 }
 
+// Regional catalogs can transliterate one co-artist in a collab while keeping the rest in Latin.
+function isTransliteratedCollabMatch(query: LyricsQuery, item: BiniItem): boolean {
+  if (hasUnexpectedVersion(query.song, [item.track_name ?? ''])) return false;
+  const queryTitle = normalizeMatchText(stripTitleCredits(query.song, query.artist));
+  const itemTitle = normalizeMatchText(stripTitleCredits(item.track_name ?? '', item.artist_name ?? ''));
+  if (!queryTitle || queryTitle !== itemTitle) return false;
+  if (typeof query.durationMs !== 'number' || typeof item.duration !== 'number' ||
+      Math.abs(query.durationMs - item.duration * 1000) > 2000) return false;
+
+  const wanted = [...new Set([...artistNames(query.artist), ...titleArtistCredits(query.song).flatMap(artistNames)])];
+  const returned = [...new Set([...artistNames(item.artist_name ?? ''), ...titleArtistCredits(item.track_name ?? '').flatMap(artistNames)])];
+  if (wanted.length < 2 || returned.length !== wanted.length) return false;
+
+  const wantedSet = new Set(wanted);
+  const returnedSet = new Set(returned);
+  let matchedLatin = 0;
+  let unmatchedNonLatin = 0;
+  for (const name of returned) {
+    if (LATIN.test(name)) {
+      if (!wantedSet.has(name)) return false;
+      matchedLatin++;
+    } else {
+      if (!/\p{L}/u.test(name)) return false;
+      if (!wantedSet.has(name)) unmatchedNonLatin++;
+    }
+  }
+  if (matchedLatin === 0 || unmatchedNonLatin === 0) return false;
+  return wanted.every(name => returnedSet.has(name) || LATIN.test(name));
+}
+
 export function selectBiniItems(
   values: unknown[],
   query: LyricsQuery,
@@ -66,7 +100,7 @@ export function selectBiniItems(
     titles: [item.track_name ?? ''], artists: [item.artist_name ?? ''],
     albums: item.album_name ? [item.album_name] : [],
     durationMs: typeof item.duration === 'number' ? item.duration * 1000 : undefined,
-  }) ?? (isTransliteratedSoloMatch(query, item) ? 0 : null),
+  }) ?? (isTransliteratedSoloMatch(query, item) || isTransliteratedCollabMatch(query, item) ? 0 : null),
   mixed: mixMarker.test(item.track_name ?? '') || mixMarker.test(item.album_name ?? '') }));
   return scored.filter((entry): entry is { item: BiniItem; score: number; mixed: boolean } =>
     entry.score !== null && (requestedMix || !entry.mixed))

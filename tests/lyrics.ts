@@ -206,6 +206,97 @@ export async function runBoundaryChecks() {
   check(selectBiniItems([cruelWorld, { ...cruelWorld, artist_name: 'Holly Humberstone', isrc: 'latin-fixture' }], cruelQuery)
     .map(item => item.isrc).join() === 'latin-fixture,GBUM72506604',
     'A real artist match ranks above a transliterated one');
+
+  // Fix 1: apostrophes in Bini search plan and selection
+  const thatsSoTrue = { song: 'That’s So True', artist: 'Gracie Abrams', album: 'The Secret of Us (Deluxe)', durationMs: 166300 };
+  const cantFeel = { song: "Can't Feel My Face", artist: 'The Weeknd', album: 'Beauty Behind The Madness', durationMs: 213520 };
+  const weDontTalk = { song: "We Don't Talk Anymore (feat. Selena Gomez)", artist: 'Charlie Puth, Selena Gomez', album: 'Nine Track Mind', durationMs: 217706 };
+  check(createBiniSearchPlan(thatsSoTrue)?.song === 'That s So True' &&
+    createBiniSearchPlan(cantFeel)?.song === 'Can t Feel My Face' &&
+    createBiniSearchPlan(weDontTalk)?.song === 'We Don t Talk Anymore' &&
+    createBiniSearchPlan({ song: '‘Tis the Damn Season', artist: 'Taylor Swift' })?.song === 'Tis the Damn Season',
+  'Bini search replaces ASCII and curly apostrophes in titles with spaces');
+  check(selectBiniItems([{ track_name: "That's So True", artist_name: 'Gracie Abrams', album_name: 'The Secret of Us (Deluxe)',
+    duration: 166, isrc: 'USUG12406911', lyricsUrl: 'https://lrc.red/s/USUG12406911.ttml' }], thatsSoTrue).length === 1,
+  'That’s So True matches ASCII Bini entry');
+  check(selectBiniItems([{ track_name: "Can't Feel My Face", artist_name: 'The Weeknd',
+    duration: 216, isrc: 'USUG11500741', lyricsUrl: 'https://lrc.red/s/USUG11500741.ttml' }], cantFeel).length === 1,
+  'Can\'t Feel My Face matches its Bini entry');
+  check(selectBiniItems([{ track_name: "We Don't Talk Anymore (feat. Selena Gomez)", artist_name: 'Charlie Puth',
+    duration: 218, isrc: 'USAT21502918', lyricsUrl: 'https://lrc.red/s/USAT21502918.ttml' }], weDontTalk).length === 1,
+  'We Don\'t Talk Anymore matches its Bini entry with title-only feature credit');
+
+  // Fix 2: credits inside titles (Calling and Annihilate)
+  const callingFull = {
+    song: 'Calling (Spider-Man: Across the Spider-Verse) (Metro Boomin & Swae Lee, NAV, feat. A Boogie Wit da Hoodie)',
+    artist: 'Metro Boomin, Swae Lee, NAV, A Boogie Wit da Hoodie',
+    album: 'METRO BOOMIN PRESENTS SPIDER-MAN: ACROSS THE SPIDER-VERSE (SOUNDTRACK FROM AND INSPIRED BY THE MOTION PICTURE)',
+    durationMs: 219453,
+  };
+  const callingShort = { ...callingFull, song: 'Calling (Spider-Man: Across the Spider-Verse)' };
+  const callingBini = {
+    track_name: 'Calling (feat. A Boogie wit da Hoodie) [Spider-Man: Across the Spider-Verse]',
+    artist_name: 'Metro Boomin, Swae Lee, NAV',
+    album_name: callingFull.album,
+    duration: 219,
+    isrc: 'USUM72308543',
+    lyricsUrl: 'https://lrc.red/s/USUM72308543.ttml',
+  };
+  check(createBiniSearchPlan(callingFull)?.song === 'Calling (Spider-Man: Across the Spider-Verse)',
+    'Bini search drops a trailing artist-only bracket from Calling');
+  check(selectBiniItems([callingBini], callingFull).map(item => item.isrc).join() === 'USUM72308543' &&
+    selectBiniItems([callingBini], callingShort).map(item => item.isrc).join() === 'USUM72308543',
+  'Calling matches Bini entry whose feature credit sits before the soundtrack tag');
+  check(selectBiniItems([callingBini], { ...callingShort, artist: 'Metro Boomin' }).length === 0 &&
+    selectBiniItems([{ ...callingBini, track_name: `${callingBini.track_name} (Remix)` }], callingFull).length === 0,
+  'Stripping mid-title feature credits keeps artist and version guards intact');
+
+  // Fix 3: partial transliteration in collabs (Annihilate and Señorita)
+  const annihilateQuery = {
+    song: 'Annihilate (Spider-Man: Across the Spider-Verse) (Metro Boomin & Swae Lee, Lil Wayne, Offset)',
+    artist: 'Metro Boomin, Swae Lee, Lil Wayne, Offset',
+    album: callingFull.album,
+    durationMs: 231747,
+  };
+  const annihilateBini = {
+    track_name: 'Annihilate (Spider-Man: Across the Spider-Verse)',
+    artist_name: 'Metro Boomin, Swae Lee, Lil Wayne, オフセット',
+    album_name: callingFull.album,
+    duration: 232,
+    isrc: 'USUM72308539',
+    lyricsUrl: 'https://lrc.red/s/USUM72308539.ttml',
+  };
+  check(createBiniSearchPlan(annihilateQuery)?.song === 'Annihilate (Spider-Man: Across the Spider-Verse)',
+    'Bini search drops a trailing artist-only bracket from Annihilate');
+  check(selectBiniItems([annihilateBini], annihilateQuery).map(item => item.isrc).join() === 'USUM72308539',
+    'Annihilate matches when one collab artist is katakana and the others match in Latin');
+
+  const senoritaRomance = { song: 'Señorita', artist: 'Shawn Mendes, Camila Cabello', album: 'Romance', durationMs: 190799 };
+  const senoritaShawnAlbum = { ...senoritaRomance, album: 'Shawn Mendes (Deluxe)' };
+  const senoritaBini = {
+    track_name: 'Señorita',
+    artist_name: 'Шон Мендес, Camila Cabello',
+    album_name: 'Romance',
+    duration: 191,
+    isrc: 'USUM71911283',
+    lyricsUrl: 'https://lrc.red/s/USUM71911283.ttml',
+  };
+  check(selectBiniItems([senoritaBini], senoritaRomance).map(item => item.isrc).join() === 'USUM71911283' &&
+    selectBiniItems([senoritaBini], senoritaShawnAlbum).map(item => item.isrc).join() === 'USUM71911283',
+  'Señorita matches Cyrillic co-artist on both Romance and Shawn Mendes albums');
+  check(selectBiniItems([senoritaBini, { ...senoritaBini, artist_name: 'Shawn Mendes, Camila Cabello', isrc: 'latin-senorita' }],
+    senoritaShawnAlbum).map(item => item.isrc).join() === 'latin-senorita,USUM71911283',
+  'A full Latin collab match ranks above a partially transliterated collab match');
+  for (const [mismatch, item, q] of [
+    ['duration off by > 2s', { ...senoritaBini, duration: 194 }, senoritaShawnAlbum],
+    ['annihilate duration off by > 2s', { ...annihilateBini, duration: 235 }, annihilateQuery],
+    ['fewer artists', { ...senoritaBini, artist_name: 'Camila Cabello' }, senoritaShawnAlbum],
+    ['more artists', { ...senoritaBini, artist_name: 'Шон Мендес, Camila Cabello, Extra' }, senoritaShawnAlbum],
+    ['wrong Latin co-artist', { ...senoritaBini, artist_name: 'Шон Мендес, Someone Else' }, senoritaShawnAlbum],
+    ['unexpected live version', { ...senoritaBini, track_name: 'Señorita (Apple Music Live)' }, senoritaShawnAlbum],
+  ] as const) {
+    check(selectBiniItems([item], q).length === 0, `Partially transliterated collab rejected on ${mismatch}`);
+  }
   const lyricsPlusFixture = { type: 'Word', metadata: { title: 'Test', artist: 'Artist', totalDuration: '3:20' },
     lyrics: [{ time: 1000, duration: 700, text: 'Hello world', syllabus: [
       { time: 1000, duration: 300, text: 'Hello ' }, { time: 1300, duration: 400, text: 'world' },
@@ -497,7 +588,7 @@ export async function runBoundaryChecks() {
     for (const [song, artist, album, lookup, primary] of [
       ['Self Love (Spider-Man: Across the Spider-Verse) (Metro Boomin & Coi Leray)',
         'Metro Boomin, Coi Leray', 'METRO BOOMIN PRESENTS SPIDER-MAN: ACROSS THE SPIDER-VERSE (SOUNDTRACK FROM AND INSPIRED BY THE...',
-        'Self Love (Spider-Man: Across the Spider-Verse) (Metro Boomin & Coi Leray)', 'Metro Boomin'],
+        'Self Love (Spider-Man: Across the Spider-Verse)', 'Metro Boomin'],
       ['All The Stars (with SZA) - From "Black Panther: The Album"',
         'Kendrick Lamar, SZA', 'Black Panther The Album Music From And Inspired By', 'All The Stars', 'Kendrick Lamar'],
     ]) {
@@ -1091,6 +1182,57 @@ export async function runBoundaryChecks() {
     } });
     check((await createLyricsPlusProvider().fetch(waiting))?.source === 'lyricsplus',
       'Waiting accepts LyricsPlus metadata with a title-only guest credit');
+
+    globalThis.fetch = async () => Response.json({ ...lyricsPlusFixture, metadata: {
+      title: callingBini.track_name, artist: callingBini.artist_name, totalDuration: '3:39.453',
+    } });
+    check((await createLyricsPlusProvider().fetch(callingFull))?.source === 'lyricsplus',
+      'Calling accepts LyricsPlus Apple metadata with mid-title feature credit');
+
+    const lpTitles: string[] = [];
+    globalThis.fetch = async input => {
+      const requestedTitle = new URL(String(input)).searchParams.get('title') ?? '';
+      lpTitles.push(requestedTitle);
+      if (requestedTitle === "That's So True") {
+        return Response.json({ ...lyricsPlusFixture, metadata: {
+          title: "That's So True", artist: 'Gracie Abrams', totalDuration: '2:46.300',
+        } });
+      }
+      return Response.json({ ...lyricsPlusFixture, metadata: { source: 'QQ Music' } });
+    };
+    const retriedAscii = await createLyricsPlusProvider().fetch(thatsSoTrue);
+    check(retriedAscii?.source === 'lyricsplus' && lpTitles.join('|') === "That’s So True|That's So True",
+      'LyricsPlus retries once with an ASCII apostrophe when the curly lookup misses');
+
+    lpTitles.length = 0;
+    const dontStartAscii = { song: "Don't Start Now", artist: 'Dua Lipa', durationMs: 183290 };
+    globalThis.fetch = async input => {
+      const requestedTitle = new URL(String(input)).searchParams.get('title') ?? '';
+      lpTitles.push(requestedTitle);
+      if (requestedTitle === 'Don’t Start Now') {
+        return Response.json({ ...lyricsPlusFixture, metadata: {
+          title: 'Don’t Start Now', artist: 'Dua Lipa', totalDuration: '3:03.290',
+        } });
+      }
+      return new Response(null, { status: 404 });
+    };
+    const retriedCurly = await createLyricsPlusProvider().fetch(dontStartAscii);
+    check(retriedCurly?.source === 'lyricsplus' && lpTitles.join('|') === "Don't Start Now|Don’t Start Now",
+      'LyricsPlus retries once with a curly apostrophe when the ASCII lookup misses');
+
+    lpTitles.length = 0;
+    const firstHitCurly = await createLyricsPlusProvider().fetch({ ...dontStartAscii, song: 'Don’t Start Now' });
+    check(firstHitCurly?.source === 'lyricsplus' && lpTitles.length === 1,
+      'LyricsPlus does not retry apostrophe titles when the first lookup succeeds');
+
+    lpTitles.length = 0;
+    globalThis.fetch = async input => {
+      lpTitles.push(new URL(String(input)).searchParams.get('title') ?? '');
+      return new Response(null, { status: 404 });
+    };
+    check(await createLyricsPlusProvider().fetch({ song: 'Blinding Lights', artist: 'The Weeknd', durationMs: 200040 }) === null &&
+      lpTitles.length === 1,
+    'LyricsPlus does not retry titles without apostrophes');
     check(selectBiniItems(heatCatalog, heatSolo).map(item => item.isrc).join() === 'heat-fixture-0',
       'Identical Heat Waves titles and durations keep the solo recording distinct');
     check(selectBiniItems(heatCatalog, heatFeatured).map(item => item.isrc).join() === 'heat-fixture-1',
