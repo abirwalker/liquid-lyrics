@@ -8,6 +8,8 @@ import { LyricsView } from './renderer/lyrics-view';
 import { MARKED_INSTRUMENTAL_SOURCE, setMarkedInstrumental } from './storage/instrumental-marks';
 import { needsUpdateNotice, usedBefore } from './storage/seen-version';
 import { showUpdateNotice } from './renderer/update-notice';
+import { SETTINGS_ICON, closeSettings, openSettings } from './renderer/settings-panel';
+import { addProfileMenuItem } from './renderer/profile-menu';
 import type { LyricsResult } from './types/types';
 
 declare global {
@@ -131,7 +133,7 @@ async function main() {
     }
     toggleElement?.focus();
   };
-  const lyricsView = new LyricsView({ onClose: closeLyrics, onVisibilityChange: updateButtonState });
+  const lyricsView = new LyricsView({ onClose: closeLyrics, onVisibilityChange: updateButtonState, onOpenSettings: openSettingsPanel });
   teardown.push(() => lyricsView.dispose());
 
   function updateButtonState(isActive: boolean) {
@@ -349,6 +351,16 @@ async function main() {
       controller.refetch(controller.getState().item ?? spicetify.Player.data?.item, true);
     teardown.push(() => delete window.refetchLyrics);
   }
+
+  function openSettingsPanel() {
+    openSettings({
+      version,
+      reloadLyrics: () => void controller.refetch(controller.getState().item ?? spicetify.Player.data?.item, false),
+      showWhatsNew: () => teardown.push(whatsNew()),
+    });
+  }
+  teardown.push(closeSettings);
+  teardown.push(addProfileMenuItem('Liquid Lyrics settings', SETTINGS_ICON, openSettingsPanel));
 
   teardown.push(initPlayerListener(controller, spicetify));
 }

@@ -24,6 +24,14 @@ export function setMarkedInstrumental(spotifyId: string, marked: boolean): void 
   localStorage.setItem(STORAGE_KEY, JSON.stringify([...marks]));
 }
 
+export function countMarkedInstrumental(): number {
+  return readMarks().size;
+}
+
+export function clearMarkedInstrumental(): void {
+  localStorage.removeItem(STORAGE_KEY);
+}
+
 export function markedInstrumentalResult(): LyricsResult {
   return { source: MARKED_INSTRUMENTAL_SOURCE, instrumental: true, lines: [] };
 }

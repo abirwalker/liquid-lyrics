@@ -1,0 +1,234 @@
+import { defaultCache } from '../storage/cache';
+import { clearMarkedInstrumental, countMarkedInstrumental, isMarkedInstrumental } from '../storage/instrumental-marks';
+import { enableLLDebug, isDebugLogging } from '../utils/logger';
+import { LiveGlass } from './live-glass';
+
+const CHANGELOG_URL = 'https://github.com/abirwalker/liquid-lyrics/blob/master/Extension/CHANGELOG.md';
+const ISSUES_URL = 'https://github.com/abirwalker/liquid-lyrics/issues';
+// Long enough to read "Click again", short enough that a stray later click can't confirm.
+const CONFIRM_MS = 4000;
+
+// Shared by the profile menu and the full-screen track menu; xmlns lets the profile menu parse it as XML.
+export const SETTINGS_ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M1.5 4.5h6.2M12.3 4.5h2.2M1.5 11.5h2.2M8.3 11.5h6.2"/><circle cx="10" cy="4.5" r="2"/><circle cx="6" cy="11.5" r="2"/></g></svg>';
+
+export interface SettingsActions {
+  version: string;
+  /** Fetches the playing song's lyrics again, once its saved copy or mark is gone. */
+  reloadLyrics(): void;
+  showWhatsNew(): void;
+}
+
+let current: { sheet: HTMLElement; close: () => void } | null = null;
+
+function playingSpotifyId(): string | undefined {
+  const uri = globalThis.Spicetify?.Player.data?.item?.uri;
+  return uri?.startsWith('spotify:track:') ? uri.split(':')[2] : undefined;
+}
+
+function actionButton(text: string): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'll-settings-action';
+  button.textContent = text;
+  return button;
+}
+
+let rowCount = 0;
+function settingRow(label: string, detail: string, control: HTMLElement) {
+  const id = `ll-settings-row-${++rowCount}`;
+  const row = document.createElement('div');
+  row.className = 'll-settings-row';
+  const text = document.createElement('div');
+  text.className = 'll-settings-text';
+  const name = document.createElement('span');
+  name.className = 'll-settings-label';
+  name.id = `${id}-label`;
+  name.textContent = label;
+  const note = document.createElement('span');
+  note.className = 'll-settings-detail';
+  note.id = `${id}-detail`;
+  note.textContent = detail;
+  // Results such as "Cleared" are written here, so screen readers hear them.
+  note.setAttribute('aria-live', 'polite');
+  text.append(name, note);
+  // A button names itself and its row ("Clear, Saved lyrics"), and follows its text as it changes.
+  control.id = `${id}-control`;
+  control.setAttribute('aria-labelledby', control.getAttribute('role') === 'switch' ? name.id : `${control.id} ${name.id}`);
+  control.setAttribute('aria-describedby', note.id);
+  row.append(text, control);
+  return { row, note };
+}
+
+function group(title: string, ...rows: HTMLElement[]): HTMLElement {
+  const section = document.createElement('section');
+  const heading = document.createElement('h3');
+  heading.textContent = title;
+  section.append(heading, ...rows);
+  return section;
+}
+
+function savedLyricsRow(actions: SettingsActions): HTMLElement {
+  const clear = actionButton('Clear');
+  const { row, note } = settingRow('Saved lyrics',
+    'Lyrics are kept for 30 days so songs open instantly. Clear them if a song shows old or wrong lyrics.', clear);
+  clear.addEventListener('click', async () => {
+    clear.disabled = true;
+    await defaultCache.clear();
+    actions.reloadLyrics();
+    clear.textContent = 'Cleared';
+    note.textContent = 'Saved lyrics cleared. The playing song is loading fresh lyrics.';
+  });
+  return row;
+}
+
+function instrumentalRow(actions: SettingsActions): HTMLElement {
+  const describe = (count: number) => count === 0
+    ? 'No songs marked. Songs with no lyrics can be marked from the full-screen "…" menu.'
+    : `${count} ${count === 1 ? 'song is' : 'songs are'} marked, so their lyrics aren't searched for.`;
+  const count = countMarkedInstrumental();
+  const unmark = actionButton('Unmark all');
+  unmark.disabled = count === 0;
+  const { row, note } = settingRow('Instrumental songs', describe(count), unmark);
+  let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+  const reset = () => {
+    clearTimeout(confirmTimer);
+    delete unmark.dataset.confirm;
+    unmark.textContent = 'Unmark all';
+  };
+  // Marks are the user's own work and can't be restored, so clearing them takes a second click.
+  unmark.addEventListener('click', () => {
+    if (unmark.dataset.confirm === undefined) {
+      unmark.dataset.confirm = '';
+      unmark.textContent = 'Click again';
+      confirmTimer = setTimeout(reset, CONFIRM_MS);
+      return;
+    }
+    reset();
+    const playingWasMarked = isMarkedInstrumental(playingSpotifyId());
+    clearMarkedInstrumental();
+    if (playingWasMarked) actions.reloadLyrics();
+    unmark.disabled = true;
+    note.textContent = describe(0);
+  });
+  unmark.addEventListener('blur', reset);
+  return row;
+}
+
+function debugRow(): HTMLElement {
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'll-settings-switch';
+  toggle.setAttribute('role', 'switch');
+  const show = () => toggle.setAttribute('aria-checked', String(isDebugLogging()));
+  show();
+  toggle.addEventListener('click', () => {
+    enableLLDebug(!isDebugLogging());
+    show();
+  });
+  return settingRow('Debug logging',
+    "Writes details to Spotify's DevTools console. Turn it on when reporting a problem.", toggle).row;
+}
+
+function closeButton(): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'll-settings-close';
+  button.setAttribute('aria-label', 'Close settings');
+  button.innerHTML = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M12 12l8 8M20 12l-8 8"/></svg>';
+  return button;
+}
+
+function link(text: string, href: string): HTMLAnchorElement {
+  return Object.assign(document.createElement('a'), { href, target: '_blank', rel: 'noopener noreferrer', textContent: text });
+}
+
+export function closeSettings(): void {
+  current?.close();
+}
+
+/** Opens the settings sheet, or focuses it when it is already open. */
+export function openSettings(actions: SettingsActions): void {
+  if (current) {
+    current.sheet.querySelector<HTMLElement>('.ll-settings-close')?.focus({ preventScroll: true });
+    return;
+  }
+  const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const backdrop = document.createElement('div');
+  backdrop.className = 'll-settings-backdrop';
+  const sheet = document.createElement('section');
+  sheet.className = 'll-settings';
+  sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-modal', 'true');
+  sheet.setAttribute('aria-labelledby', 'll-settings-title');
+
+  const title = document.createElement('h2');
+  title.id = 'll-settings-title';
+  title.textContent = 'Settings';
+  const close = closeButton();
+
+  const whatsNew = actionButton('Show');
+  whatsNew.addEventListener('click', () => {
+    dismiss();
+    actions.showWhatsNew();
+  });
+  const body = document.createElement('div');
+  body.className = 'll-settings-body';
+  body.append(
+    group('Lyrics', savedLyricsRow(actions), instrumentalRow(actions)),
+    group('About',
+      settingRow("What's new", `Changes in version ${actions.version}`, whatsNew).row,
+      debugRow()),
+  );
+
+  const footer = document.createElement('div');
+  footer.className = 'll-settings-footer';
+  const version = document.createElement('span');
+  version.textContent = `Liquid Lyrics ${actions.version}`;
+  const links = document.createElement('div');
+  links.append(link('Changelog', CHANGELOG_URL), link('Report a problem', ISSUES_URL));
+  footer.append(version, links);
+
+  sheet.append(title, close, body, footer);
+  backdrop.append(sheet);
+  const glass = new LiveGlass([sheet]);
+
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      // Spotify, or the full-screen view underneath, would otherwise act on the same Escape.
+      event.stopPropagation();
+      event.preventDefault();
+      dismiss();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    // Keeps focus in the sheet; also stops the full-screen view's own Tab loop pulling it back there.
+    event.stopPropagation();
+    const focusable = [...sheet.querySelectorAll<HTMLElement>('button:not(:disabled), a[href]')];
+    const index = focusable.indexOf(document.activeElement as HTMLElement);
+    if (index < 0 || (event.shiftKey && index === 0) || (!event.shiftKey && index === focusable.length - 1)) {
+      event.preventDefault();
+      focusable[event.shiftKey ? focusable.length - 1 : 0]?.focus();
+    }
+  };
+  // Only a press that also started on the backdrop closes it, so a text selection dragged out doesn't.
+  let pressedBackdrop = false;
+  backdrop.addEventListener('pointerdown', event => { pressedBackdrop = event.target === backdrop; });
+  backdrop.addEventListener('click', event => {
+    if (pressedBackdrop && event.target === backdrop) dismiss();
+  });
+  close.addEventListener('click', () => dismiss());
+
+  function dismiss() {
+    if (current?.sheet !== sheet) return;
+    current = null;
+    glass.dispose();
+    document.removeEventListener('keydown', onKey, true);
+    backdrop.remove();
+    if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
+  }
+
+  document.addEventListener('keydown', onKey, true);
+  current = { sheet, close: dismiss };
+  document.body.append(backdrop);
+  close.focus({ preventScroll: true });
+}
