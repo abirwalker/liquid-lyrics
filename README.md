@@ -5,9 +5,16 @@ A Spicetify extension that brings an Apple Music-inspired lyrics view into Spoti
 
 ## Preview
 
-![Liquid Lyrics preview](docs/preview.gif)
-
-Includes dedicated main view and full-screen modes with responsive artwork and integrated playback controls.
+<table>
+  <tr>
+    <td width="50%"><a href="VIDEO_LINK_1"><img src="docs/clip-open.jpg" alt="Opening Liquid Lyrics on Cruel World"></a><br>Opening the lyrics view</td>
+    <td width="50%"><a href="VIDEO_LINK_2"><img src="docs/clip-main-view.jpg" alt="Main view on I Know the End"></a><br>Main view</td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="VIDEO_LINK_3"><img src="docs/clip-full-screen-wolves.jpg" alt="Full screen on Wolves"></a><br>Full screen</td>
+    <td width="50%"><a href="VIDEO_LINK_4"><img src="docs/clip-full-screen-cyberpunk.jpg" alt="Full screen on Cyberpunk"></a><br>Full screen, another song</td>
+  </tr>
+</table>
 
 ## Requirements
 
