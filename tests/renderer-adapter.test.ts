@@ -380,6 +380,53 @@ function runAdapterTests() {
   assert.ok(off.every(line => line.romanLyric === '' && line.words.every(word => word.romanWord === undefined)),
     'romanization off shows none');
 
+  // AMLL word-synced line with tagged x-bg backing vocal after annotation spans are skipped.
+  const amllLeadAndBacking: LyricsResult = {
+    source: 'amll',
+    instrumental: false,
+    lines: [
+      {
+        text: "You know that I caught it(Oh yeah, you're right, I want it)",
+        timing: 'word',
+        startMs: 8331,
+        endMs: 11235,
+        agent: 'v1',
+        segments: [
+          { text: 'You', startMs: 8331, endMs: 8466, role: null },
+          { text: ' ', startMs: null, endMs: null, role: null },
+          { text: 'know', startMs: 8525, endMs: 8889, role: null },
+          { text: ' ', startMs: null, endMs: null, role: null },
+          { text: 'that I', startMs: 8889, endMs: 9302, role: null },
+          { text: ' ', startMs: null, endMs: null, role: null },
+          { text: 'caught', startMs: 9384, endMs: 9677, role: null },
+          { text: ' ', startMs: null, endMs: null, role: null },
+          { text: 'it', startMs: 9677, endMs: 10214, role: null },
+          { text: '(Oh', startMs: 9488, endMs: 9666, role: 'x-bg' },
+          { text: ' ', startMs: 9488, endMs: 11235, role: 'x-bg' },
+          { text: 'yeah,', startMs: 9666, endMs: 9819, role: 'x-bg' },
+          { text: ' ', startMs: 9488, endMs: 11235, role: 'x-bg' },
+          { text: "you're", startMs: 9819, endMs: 10095, role: 'x-bg' },
+          { text: ' ', startMs: 9488, endMs: 11235, role: 'x-bg' },
+          { text: 'right,', startMs: 10095, endMs: 10453, role: 'x-bg' },
+          { text: ' ', startMs: 9488, endMs: 11235, role: 'x-bg' },
+          { text: 'I', startMs: 10453, endMs: 10797, role: 'x-bg' },
+          { text: ' ', startMs: 9488, endMs: 11235, role: 'x-bg' },
+          { text: 'want it)', startMs: 10797, endMs: 11235, role: 'x-bg' },
+        ],
+      },
+    ],
+  };
+  const amllConverted = convertToAmllLines(amllLeadAndBacking, { position: 'below', swap: false });
+  assert.equal(amllConverted.length, 2, 'AMLL line splits into lead and backing');
+  assert.equal(amllConverted[0].isBG, false);
+  assert.equal(amllConverted[0].words.map(word => word.word).join(''), 'You know that I caught it');
+  assert.equal(amllConverted[1].isBG, true);
+  assert.equal(amllConverted[1].words.map(word => word.word).join(''), "Oh yeah, you're right, I want it");
+  assert.equal(amllConverted[1].startTime, 9488);
+  assert.equal(amllConverted[1].endTime, 11235);
+  assert.ok(amllConverted.every(line => line.romanLyric === '' && line.words.every(word => word.romanWord === undefined)),
+    'AMLL lines without Apple romanization emit no romanization');
+
   console.log('All AMLL renderer adapter tests passed successfully!');
 }
 

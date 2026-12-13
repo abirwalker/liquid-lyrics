@@ -19,6 +19,8 @@ function time(value: string | null): number | null {
 }
 
 const BACKGROUND_ROLES = new Set(['x-bg', 'background']);
+// AMLL files carry a line's translation and romanization as untimed spans inside it; neither is sung.
+const ANNOTATION_ROLES = new Set(['x-translation', 'x-roman']);
 
 function role(element: Element): string | null {
   return element.getAttributeNS('http://www.w3.org/ns/ttml#metadata', 'role')
@@ -173,6 +175,7 @@ export function fromTTML(source: string, input: unknown): LyricsResult | null {
           return;
         }
         if (node.localName !== 'span') return;
+        if (ANNOTATION_ROLES.has(role(node)?.trim().toLowerCase() ?? '')) return;
         const nextStart = node.hasAttribute('begin') ? time(node.getAttribute('begin')) : inheritedStart;
         const nextEnd = node.hasAttribute('end') ? time(node.getAttribute('end')) : inheritedEnd;
         for (const child of Array.from(node.childNodes)) walk(child, nextStart, nextEnd, role(node) ?? inheritedRole);
