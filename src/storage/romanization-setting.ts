@@ -10,6 +10,7 @@ const ENABLED_KEY = 'liquid-lyrics:romanization';
 const AUTO_KEY = 'liquid-lyrics:auto-romanize';
 const POSITION_KEY = 'liquid-lyrics:romanization-position';
 const SWAP_KEY = 'liquid-lyrics:romanization-swap';
+const JP_PROMPT_KEY = 'liquid-lyrics:jp-dict-prompt';
 const POSITIONS: readonly string[] = ['below', 'above', 'replace'];
 
 // Stored apart so turning romanization off and on again keeps the other choices.
@@ -44,6 +45,15 @@ export function isRomanizationSwapped(): boolean {
 
 export function setRomanizationSwapped(on: boolean): void {
   localStorage.setItem(SWAP_KEY, on ? 'on' : 'off');
+}
+
+export function isJapaneseDictPromptDeclined(): boolean {
+  return localStorage.getItem(JP_PROMPT_KEY) === 'declined';
+}
+
+export function setJapaneseDictPromptDeclined(declined: boolean): void {
+  if (declined) localStorage.setItem(JP_PROMPT_KEY, 'declined');
+  else localStorage.removeItem(JP_PROMPT_KEY);
 }
 
 export function romanizationDisplay(): RomanizationDisplay | null {

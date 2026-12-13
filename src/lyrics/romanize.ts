@@ -1,11 +1,18 @@
 import type { LyricsLine, LyricsResult, LyricsSegment } from '../types/types';
 import { logger } from '../utils/logger';
+import { linderaStore, type LinderaTokenizer } from './lindera-store';
+import { romanizeJapaneseLine, WANAKANA_CDN_URL, type KanaToRomajiFn } from './romanize-jp';
 
-export type RomanizeLanguage = 'ko' | 'zh' | 'yue';
+export type RomanizeLanguage = 'ja' | 'ko' | 'zh' | 'yue';
 export type ModuleLoader = (url: string) => Promise<unknown>;
 
+export interface JapaneseRomanizerDeps {
+  loadTokenizer(): Promise<LinderaTokenizer | null>;
+  loadToRomaji(): Promise<KanaToRomajiFn | null>;
+}
+
 // Pinned single-file ESM modules loaded on demand so none of their dictionaries inflate the extension bundle.
-export const ROMANIZER_CDN_URLS: Readonly<Record<RomanizeLanguage, string>> = {
+export const ROMANIZER_CDN_URLS: Readonly<Record<Exclude<RomanizeLanguage, 'ja'>, string>> = {
   ko: 'https://cdn.jsdelivr.net/npm/koroman@1.0.16/+esm',
   zh: 'https://cdn.jsdelivr.net/npm/pinyin-pro@3.29.5/+esm',
   yue: 'https://cdn.jsdelivr.net/npm/to-jyutping@3.1.1/+esm',
@@ -54,7 +61,7 @@ function replaceHanRuns(text: string, convertRun: (run: string) => string): stri
   });
 }
 
-function extractRomanizer(language: RomanizeLanguage, mod: unknown): LanguageRomanizer | null {
+function extractRomanizer(language: Exclude<RomanizeLanguage, 'ja'>, mod: unknown): LanguageRomanizer | null {
   if (!mod || typeof mod !== 'object') return null;
   const record = mod as Record<string, unknown>;
   const fallback = record.default && typeof record.default === 'object'
@@ -206,7 +213,7 @@ function romanizeWordSegments(
   return updated;
 }
 
-/** Detects which CDN romanizers are needed for a lyric result (skipping tracks that already have romanization or Japanese). */
+/** Detects which CDN romanizers are needed for a lyric result (skipping tracks that already have romanization). */
 export function detectRomanizeLanguages(result: LyricsResult | null): RomanizeLanguage[] {
   if (!result || result.instrumental || result.romanization || !result.lines.length) return [];
   const texts = result.lines.map(leadTextOf);
@@ -217,6 +224,7 @@ export function detectRomanizeLanguages(result: LyricsResult | null): RomanizeLa
   const isJapanese = hasKana || langTag === 'ja' || langTag.startsWith('ja-');
 
   const languages: RomanizeLanguage[] = [];
+  if (isJapanese && (hasKana || hasHan)) languages.push('ja');
   if (hasHangul) languages.push('ko');
   // Avoid loading a Chinese dictionary for a stray Hanja character inside a Korean line.
   const hasChineseLine = hasHan && (!hasHangul || texts.some(text => HAN.test(text) && !HANGUL.test(text)));
@@ -232,14 +240,32 @@ export function needsRomanization(result: LyricsResult | null): boolean {
   return detectRomanizeLanguages(result).length > 0;
 }
 
+export function needsJapaneseDictionary(result: LyricsResult | null): boolean {
+  return detectRomanizeLanguages(result).includes('ja');
+}
+
 function defaultLoadModule(url: string): Promise<unknown> {
   return import(/* @vite-ignore */ url);
 }
 
-export function createRomanizer(loadModule: ModuleLoader = defaultLoadModule) {
-  const romanizers = new Map<RomanizeLanguage, Promise<LanguageRomanizer | null>>();
+function extractToRomaji(mod: unknown): KanaToRomajiFn | null {
+  if (!mod || typeof mod !== 'object') return null;
+  const record = mod as Record<string, unknown>;
+  const fallback = record.default && typeof record.default === 'object'
+    ? record.default as Record<string, unknown> : null;
+  const fn = typeof record.toRomaji === 'function' ? record.toRomaji
+    : typeof fallback?.toRomaji === 'function' ? fallback.toRomaji : null;
+  return fn ? (kana: string) => String((fn as (input: string) => unknown)(kana)) : null;
+}
 
-  function loadRomanizer(language: RomanizeLanguage): Promise<LanguageRomanizer | null> {
+export function createRomanizer(
+  loadModule: ModuleLoader = defaultLoadModule,
+  japaneseDeps?: JapaneseRomanizerDeps,
+) {
+  const romanizers = new Map<Exclude<RomanizeLanguage, 'ja'>, Promise<LanguageRomanizer | null>>();
+  let wanakanaPromise: Promise<KanaToRomajiFn | null> | null = null;
+
+  function loadRomanizer(language: Exclude<RomanizeLanguage, 'ja'>): Promise<LanguageRomanizer | null> {
     const cached = romanizers.get(language);
     if (cached) return cached;
     const loading = loadModule(ROMANIZER_CDN_URLS[language]).then(mod => {
@@ -256,22 +282,65 @@ export function createRomanizer(loadModule: ModuleLoader = defaultLoadModule) {
     return loading;
   }
 
+  function loadToRomaji(): Promise<KanaToRomajiFn | null> {
+    if (japaneseDeps) return japaneseDeps.loadToRomaji();
+    if (!wanakanaPromise) {
+      wanakanaPromise = loadModule(WANAKANA_CDN_URL)
+        .then(mod => {
+          const fn = extractToRomaji(mod);
+          if (!fn) wanakanaPromise = null;
+          return fn;
+        })
+        .catch((error: unknown) => {
+          wanakanaPromise = null;
+          logger.warn('[Liquid Lyrics] Romanizer (wanakana) unavailable:', error);
+          return null;
+        });
+    }
+    return wanakanaPromise;
+  }
+
+  async function loadJapanese(): Promise<{ tokenizer: LinderaTokenizer; toRomaji: KanaToRomajiFn } | null> {
+    // Only uses an already-downloaded dictionary; never starts the ~45 MB download silently.
+    const tokenizer = await (japaneseDeps ? japaneseDeps.loadTokenizer() : linderaStore.loadCachedTokenizer());
+    if (!tokenizer) return null;
+    const toRomaji = await loadToRomaji();
+    if (!toRomaji) return null;
+    return { tokenizer, toRomaji };
+  }
+
   return async function romanizeLyrics(result: LyricsResult): Promise<LyricsResult | null> {
     const languages = detectRomanizeLanguages(result);
     if (!languages.length) return null;
 
-    const loaded = new Map<RomanizeLanguage, LanguageRomanizer>();
-    await Promise.all(languages.map(async language => {
-      const romanizer = await loadRomanizer(language);
-      if (romanizer) loaded.set(language, romanizer);
-    }));
-    if (!loaded.size) return null;
+    const wantJa = languages.includes('ja');
+    const nonJa = languages.filter((lang): lang is Exclude<RomanizeLanguage, 'ja'> => lang !== 'ja');
+
+    const loaded = new Map<Exclude<RomanizeLanguage, 'ja'>, LanguageRomanizer>();
+    let jp: { tokenizer: LinderaTokenizer; toRomaji: KanaToRomajiFn } | null = null;
+
+    await Promise.all([
+      ...nonJa.map(async language => {
+        const romanizer = await loadRomanizer(language);
+        if (romanizer) loaded.set(language, romanizer);
+      }),
+      ...(wantJa ? [loadJapanese().then(ready => { jp = ready; })] : []),
+    ]);
+    if (!loaded.size && !jp) return null;
 
     const ko = loaded.get('ko');
     const han = loaded.get('yue') ?? loaded.get('zh');
     let romanizedCount = 0;
 
     const lines = result.lines.map(line => {
+      if (jp) {
+        const jpLine = romanizeJapaneseLine(line, jp.tokenizer, jp.toRomaji);
+        if (jpLine) {
+          romanizedCount++;
+          return jpLine;
+        }
+      }
+      if (!ko && !han) return line;
       const source = leadTextOf(line);
       const lineRoman = romanizeText(source, ko, han);
       if (!lineRoman) return line;

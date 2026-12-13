@@ -6,7 +6,9 @@ import { createBiniLyricsProvider, createBiniSearchPlan, selectBiniIsrcItems, se
 import { scoreCandidate } from '../src/lyrics/providers/matching';
 import { ProviderUnavailable } from '../src/lyrics/providers/request';
 import { fromLRC, fromPlain, fromTTML } from '../src/lyrics/formats';
-import { createRomanizer, detectRomanizeLanguages, needsRomanization, ROMANIZER_CDN_URLS } from '../src/lyrics/romanize';
+import { createRomanizer, detectRomanizeLanguages, needsJapaneseDictionary, needsRomanization, ROMANIZER_CDN_URLS } from '../src/lyrics/romanize';
+import { createLinderaStore, LINDERA_WASM_URL, type LinderaToken, type LinderaTokenizer } from '../src/lyrics/lindera-store';
+import { convertKanaRunsToRomaji, getReading, integerToJapaneseKana, romanizeJapaneseLine, romanizeJapaneseText } from '../src/lyrics/romanize-jp';
 import { convertToAmllLines } from '../src/renderer/adapter';
 import { isValidResult as validLyrics } from '../src/types/types';
 import type { LyricsResult as Lyrics, LyricsProvider } from '../src/types/types';
@@ -1770,9 +1772,11 @@ export async function runBoundaryChecks() {
       detectRomanizeLanguages(makeLines(['今天我'], { lang: 'yue' })).join() === 'yue' &&
       detectRomanizeLanguages(makeLines(['今天我'], { lang: 'zh-HK' })).join() === 'yue',
       'Cantonese lyrics detect via markers or xml:lang');
-    check(detectRomanizeLanguages(makeLines(['君の中にある'])).length === 0 &&
-      detectRomanizeLanguages(makeLines(['永遠'], { lang: 'ja' })).length === 0,
-      'Japanese lyrics are never misclassified as Chinese');
+    check(detectRomanizeLanguages(makeLines(['君の中にある'])).join() === 'ja' &&
+      detectRomanizeLanguages(makeLines(['永遠'], { lang: 'ja' })).join() === 'ja' &&
+      needsJapaneseDictionary(makeLines(['君の中にある'])) &&
+      !needsJapaneseDictionary(makeLines(['Baby 你好世界'])),
+      'Japanese lyrics detect Japanese and are never misclassified as Chinese');
     check(detectRomanizeLanguages(makeLines(['보고 싶다', '你好世界'])).join() === 'ko,zh',
       'Bilingual Korean and Mandarin lyrics detect both languages');
     check(detectRomanizeLanguages(makeLines(['한자 漢字'])).join() === 'ko',
@@ -1878,11 +1882,213 @@ export async function runBoundaryChecks() {
     check(romanCtrl.getState().result?.romanization === 'liquid-lyrics' &&
       romanCtrl.getState().result?.songwriters?.join() === 'Writer One',
       'Controller setRomanization preserves already-loaded songwriters');
+    romanCtrl.clearRomanization();
+    check(romanCtrl.getState().result?.romanization === undefined &&
+      romanCtrl.getState().result?.lines[0].roman === undefined,
+      'Controller clearRomanization strips Liquid Lyrics romanization cleanly');
     await romanCtrl.onTrackChange({ uri: 'spotify:track:2222222222222222222222', name: 'Next Song', artists: [{ name: 'Artist' }] });
     romanCtrl.setRomanization(firstQuery, { ...makeLines(['좋아해']), romanization: 'liquid-lyrics' });
     check(romanCtrl.getState().result?.romanization === undefined,
       'Controller ignores stale setRomanization after track change');
     romanCtrl.destroy();
+
+    // Step 3 romanization: Japanese rules, word-synced alignment, and Lindera Cache Storage lifecycle.
+    check(getReading({ surface: '通り', phonologicalSurfaceForm: 'トーリ', reading: 'トオリ' }) === 'トオリ' &&
+      getReading({ surface: '今日', phonologicalSurfaceForm: 'キョー', reading: 'キョウ' }) === 'キョウ' &&
+      getReading({ surface: '映画', phonologicalSurfaceForm: 'エーガ', reading: 'エイガ' }) === 'エイガ',
+      'getReading preserves とおり-type vowels as well as ou/ei long vowels');
+    check(integerToJapaneseKana(1000) === 'せん' && integerToJapaneseKana(5) === 'ご' &&
+      integerToJapaneseKana(300) === 'さんびゃく' && integerToJapaneseKana(8000) === 'はっせん',
+      'Arabic numbers convert cleanly to Japanese kana readings');
+
+    // Minimal deterministic Hepburn helper for offline tests (no network wanakana needed).
+    const mockToRomaji = (kana: string): string => {
+      const table: Record<string, string> = {
+        きゃ: 'kya', きゅ: 'kyu', きょ: 'kyo', しゃ: 'sha', しゅ: 'shu', しょ: 'sho',
+        ちゃ: 'cha', ちゅ: 'chu', ちょ: 'cho', じゃ: 'ja', じゅ: 'ju', じょ: 'jo',
+        あ: 'a', い: 'i', う: 'u', え: 'e', お: 'o',
+        か: 'ka', き: 'ki', く: 'ku', け: 'ke', こ: 'ko',
+        が: 'ga', ぎ: 'gi', ぐ: 'gu', げ: 'ge', ご: 'go',
+        さ: 'sa', し: 'shi', す: 'su', せ: 'se', そ: 'so',
+        ざ: 'za', じ: 'ji', ず: 'zu', ぜ: 'ze', ぞ: 'zo',
+        た: 'ta', ち: 'chi', つ: 'tsu', て: 'te', と: 'to',
+        だ: 'da', ぢ: 'ji', づ: 'zu', で: 'de', ど: 'do',
+        な: 'na', に: 'ni', ぬ: 'nu', ね: 'ne', の: 'no',
+        は: 'ha', ひ: 'hi', ふ: 'fu', へ: 'he', ほ: 'ho',
+        ま: 'ma', み: 'mi', む: 'mu', め: 'me', も: 'mo',
+        や: 'ya', ゆ: 'yu', よ: 'yo',
+        ら: 'ra', り: 'ri', る: 'ru', れ: 're', ろ: 'ro',
+        わ: 'wa', を: 'wo', ん: 'n',
+        '「': '‘', '」': '’', '？': '?', '、': ',', '。': '.',
+      };
+      let out = '';
+      const chars = [...kana];
+      for (let i = 0; i < chars.length; i++) {
+        if (chars[i] === 'っ' && i + 1 < chars.length) {
+          const nextPair = table[chars[i + 1] + (chars[i + 2] ?? '')];
+          const next = nextPair ?? table[chars[i + 1]];
+          if (next) {
+            // Simulate wanakana's traditional tch so we verify convertKanaRunsToRomaji rewrites it to cch.
+            out += next.startsWith('ch') ? 't' : next[0];
+            continue;
+          }
+        }
+        const pair = table[chars[i] + (chars[i + 1] ?? '')];
+        if (pair) { out += pair; i++; continue; }
+        out += table[chars[i]] ?? chars[i];
+      }
+      return out;
+    };
+
+    check(convertKanaRunsToRomaji('Baby catch たっち', mockToRomaji) === 'Baby catch tacchi',
+      'っち becomes cchi on Japanese kana without ever modifying ASCII English words like catch');
+
+    const jpFixtures: Record<string, LinderaToken[]> = {
+      '声が言う': [
+        { surface: '声', phonologicalSurfaceForm: 'コエ', reading: 'コエ', partOfSpeech: '名詞' },
+        { surface: 'が', phonologicalSurfaceForm: 'ガ', reading: 'ガ', partOfSpeech: '助詞' },
+        { surface: '言う', phonologicalSurfaceForm: 'ユー', reading: 'イウ', partOfSpeech: '動詞', orthographicBaseForm: '言う' },
+      ],
+      '何をしている': [
+        { surface: '何', phonologicalSurfaceForm: 'ナン', reading: 'ナニ', partOfSpeech: '代名詞' },
+        { surface: 'を', phonologicalSurfaceForm: 'オ', reading: 'ヲ', partOfSpeech: '助詞' },
+        { surface: 'し', phonologicalSurfaceForm: 'シ', reading: 'スル', partOfSpeech: '動詞' },
+        { surface: 'て', phonologicalSurfaceForm: 'テ', reading: 'テ', partOfSpeech: '助詞', partOfSpeechSubcategory1: '接続助詞' },
+        { surface: 'いる', phonologicalSurfaceForm: 'イル', reading: 'イル', partOfSpeech: '動詞', orthographicBaseForm: 'いる' },
+      ],
+      '何で': [
+        { surface: '何', phonologicalSurfaceForm: 'ナン', reading: 'ナニ', partOfSpeech: '代名詞' },
+        { surface: 'で', phonologicalSurfaceForm: 'デ', reading: 'デ', partOfSpeech: '助詞' },
+      ],
+      '1000年と5次元': [
+        { surface: '1', partOfSpeech: '名詞', partOfSpeechSubcategory1: '数詞' },
+        { surface: '0', partOfSpeech: '名詞', partOfSpeechSubcategory1: '数詞' },
+        { surface: '0', partOfSpeech: '名詞', partOfSpeechSubcategory1: '数詞' },
+        { surface: '0', partOfSpeech: '名詞', partOfSpeechSubcategory1: '数詞' },
+        { surface: '年', phonologicalSurfaceForm: 'ネン', reading: 'ネン', partOfSpeech: '名詞' },
+        { surface: 'と', phonologicalSurfaceForm: 'ト', reading: 'ト', partOfSpeech: '助詞' },
+        { surface: '5', partOfSpeech: '名詞', partOfSpeechSubcategory1: '数詞' },
+        { surface: '次元', phonologicalSurfaceForm: 'ジゲン', reading: 'ジゲン', partOfSpeech: '名詞' },
+      ],
+      '通り雨': [
+        { surface: '通り', phonologicalSurfaceForm: 'トーリ', reading: 'トオリ', partOfSpeech: '名詞' },
+        { surface: '雨', phonologicalSurfaceForm: 'アメ', reading: 'アメ', partOfSpeech: '名詞', partOfSpeechSubcategory1: '接尾' },
+      ],
+      'もしくは': [
+        { surface: 'もしくは', phonologicalSurfaceForm: 'モシクハ', reading: 'モシクハ', partOfSpeech: '接続詞' },
+      ],
+      'ハイタッチ': [
+        { surface: 'ハイ', phonologicalSurfaceForm: 'ハイ', reading: 'ハイ', partOfSpeech: '名詞' },
+        { surface: 'タッチ', phonologicalSurfaceForm: 'タッチ', reading: 'タッチ', partOfSpeech: '名詞' },
+      ],
+      '謎漢字': [
+        { surface: '謎漢字', partOfSpeech: '名詞' },
+      ],
+    };
+    const mockJpTokenizer: LinderaTokenizer = {
+      tokenize: (text: string) => jpFixtures[text] ?? [{ surface: text, partOfSpeech: '名詞' }],
+    };
+
+    check(romanizeJapaneseText('声が言う', mockJpTokenizer, mockToRomaji) === 'koe ga iu',
+      'Japanese rule: 言う reads as iu instead of yuu');
+    check(romanizeJapaneseText('何をしている', mockJpTokenizer, mockToRomaji) === 'nani o shiteiru' &&
+      romanizeJapaneseText('何で', mockJpTokenizer, mockToRomaji) === 'nan de',
+      'Japanese rule: 何 becomes nani before を/も/か while leaving 何で as nan de');
+    check(romanizeJapaneseText('1000年と5次元', mockJpTokenizer, mockToRomaji) === 'sennen to gojigen',
+      'Japanese rule: Arabic digits before Japanese counters read as Japanese numbers');
+    check(romanizeJapaneseText('通り雨', mockJpTokenizer, mockToRomaji) === 'tooriame',
+      'Japanese rule: 通り keeps toori instead of touri');
+    check(romanizeJapaneseText('もしくは', mockJpTokenizer, mockToRomaji) === 'moshikuwa',
+      'Japanese rule: conjunction-final は reads as wa');
+    check(romanizeJapaneseText('謎漢字', mockJpTokenizer, mockToRomaji) === null,
+      'Japanese pipeline rejects lines with leftover unreadable kanji');
+
+    const jpWordLine = romanizeJapaneseLine({
+      text: 'ハイタッチ (声が言う)',
+      timing: 'word',
+      startMs: 1000,
+      endMs: 3000,
+      agent: null,
+      segments: [
+        { text: 'ハイ', startMs: 1000, endMs: 1400, role: null },
+        { text: 'タッ', startMs: 1400, endMs: 1700, role: null },
+        { text: 'チ', startMs: 1700, endMs: 2000, role: null },
+        { text: '声が言う', startMs: 2000, endMs: 3000, role: 'x-bg' },
+      ],
+    }, mockJpTokenizer, mockToRomaji);
+    check(jpWordLine?.roman === 'hai tacchi' &&
+      jpWordLine.segments.map(s => s.roman).join(',') === 'hai,tac,chi,koe ga iu',
+      'Word-synced Japanese aligns per word, splits sokuon cleanly across spans, and keeps x-bg separate from lead roman');
+
+    // Offline Lindera Cache Storage lifecycle: never auto-downloads, streams progress, falls back, cancels, and removes.
+    const cacheEntries = new Map<string, Response>();
+    const fakeCache = {
+      match: async (req: RequestInfo | URL) => cacheEntries.get(String(req))?.clone(),
+      put: async (req: RequestInfo | URL, res: Response) => { cacheEntries.set(String(req), res.clone()); },
+      delete: async (req: RequestInfo | URL) => cacheEntries.delete(String(req)),
+    } as unknown as Cache;
+    const fakeCaches: Pick<CacheStorage, 'open'> = {
+      open: async () => fakeCache,
+    };
+    const fetchCalls: string[] = [];
+    let builtCount = 0;
+    let freedCount = 0;
+    const store = createLinderaStore({
+      caches: fakeCaches,
+      wasmUrls: ['https://mirror1.invalid/lindera.wasm', 'https://mirror2.invalid/lindera.wasm'],
+      fetch: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        fetchCalls.push(url);
+        if (url.includes('mirror1')) return new Response(null, { status: 503 });
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(10));
+            controller.enqueue(new Uint8Array(10));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'Content-Length': '20' } });
+      }) as typeof globalThis.fetch,
+      loadModule: async () => ({
+        default: async () => {},
+        TokenizerBuilder: class {
+          setMode() {}
+          setDictionary() {}
+          build(): LinderaTokenizer {
+            builtCount++;
+            return { tokenize: mockJpTokenizer.tokenize, free: () => { freedCount++; } };
+          }
+        },
+      }),
+    });
+
+    const initialStatus = await store.refreshStatus();
+    check(initialStatus.status === 'not-downloaded' && (await store.loadCachedTokenizer()) === null && fetchCalls.length === 0,
+      'Lindera store starts not-downloaded and loadCachedTokenizer never triggers a network download');
+
+    const observedStatuses: string[] = [];
+    const unsubStore = store.subscribe(s => observedStatuses.push(s.status));
+    const downloaded = await store.download();
+    unsubStore();
+    check(downloaded && store.getState().status === 'ready' && store.getState().sizeBytes === 20 &&
+      fetchCalls.length === 2 && cacheEntries.has(LINDERA_WASM_URL) && builtCount === 1 &&
+      observedStatuses.includes('downloading') && observedStatuses.includes('ready'),
+      'Lindera download falls back across mirrors, reports progress, persists to Cache Storage, and initializes tokenizer');
+
+    const jpRomanizer = createRomanizer(async () => ({ toRomaji: mockToRomaji }), {
+      loadTokenizer: () => store.loadCachedTokenizer(),
+      loadToRomaji: async () => mockToRomaji,
+    });
+    const jpResult = await jpRomanizer(makeLines(['声が言う', 'もしくは']));
+    check(jpResult?.romanization === 'liquid-lyrics' &&
+      jpResult.lines[0].roman === 'koe ga iu' &&
+      jpResult.lines[1].roman === 'moshikuwa',
+      'createRomanizer uses cached Lindera tokenizer for Japanese tracks');
+
+    await store.remove();
+    check(store.getState().status === 'not-downloaded' && !cacheEntries.has(LINDERA_WASM_URL) &&
+      freedCount === 1 && (await store.loadCachedTokenizer()) === null,
+      'Lindera remove deletes cached WASM, frees tokenizer, and resets status to not-downloaded');
   } finally {
     globalThis.fetch = originalFetch;
     (globalThis as any).Spicetify = originalSpicetify;
