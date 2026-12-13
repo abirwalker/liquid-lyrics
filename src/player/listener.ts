@@ -141,6 +141,13 @@ export function createLyricsController(
     publish({ ...state, result: { ...state.result, songwriters } });
   }
 
+  function setRomanization(query: LyricsQuery, romanized: LyricsResult) {
+    if (state.query !== query || !state.result || state.result.instrumental ||
+        state.result.romanization || !romanized.romanization) return;
+    publish({ ...state, result: { ...romanized,
+      ...(state.result.songwriters ? { songwriters: state.result.songwriters } : {}) } });
+  }
+
   // After the timed retries run out, coming back online still retries once more.
   function scheduleRetry(item: unknown, options: LoadOptions) {
     const attempt = options.attempt ?? 0;
@@ -284,6 +291,7 @@ export function createLyricsController(
     getState: () => state,
     subscribe,
     setSongwriters,
+    setRomanization,
   };
 }
 

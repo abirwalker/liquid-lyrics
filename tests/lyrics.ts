@@ -6,6 +6,7 @@ import { createBiniLyricsProvider, createBiniSearchPlan, selectBiniIsrcItems, se
 import { scoreCandidate } from '../src/lyrics/providers/matching';
 import { ProviderUnavailable } from '../src/lyrics/providers/request';
 import { fromLRC, fromPlain, fromTTML } from '../src/lyrics/formats';
+import { createRomanizer, detectRomanizeLanguages, needsRomanization, ROMANIZER_CDN_URLS } from '../src/lyrics/romanize';
 import { convertToAmllLines } from '../src/renderer/adapter';
 import { isValidResult as validLyrics } from '../src/types/types';
 import type { LyricsResult as Lyrics, LyricsProvider } from '../src/types/types';
@@ -1748,6 +1749,140 @@ export async function runBoundaryChecks() {
       'Japanese lyrics saved before romanization support are offered a refresh');
     await refreshCache.clear();
     check(!(await refreshCache.hasLyricsWithoutRomanization()), 'Refreshing clears the offer');
+
+    // Step 2 romanization: TTML xml:lang, language detection, offline CDN loader, and controller updates.
+    const yueTtml = fromTTML('binilyrics', '<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="yue"><body><div><p begin="1" end="3">今天我</p></div></body></tt>');
+    check(yueTtml?.lang === 'yue', 'TTML root xml:lang is preserved on the parsed LyricsResult');
+    const makeLines = (texts: string[], extra: Partial<Lyrics> = {}): Lyrics => ({
+      source: 'lrclib',
+      instrumental: false,
+      lines: texts.map((text, index) => ({
+        text, timing: 'line', startMs: (index + 1) * 1000, endMs: (index + 2) * 1000, agent: null,
+        segments: [{ text, startMs: null, endMs: null, role: null }],
+      })),
+      ...extra,
+    });
+    check(detectRomanizeLanguages(makeLines(["I'm super shy", 'Ooh, 좋아해 baby'])).join() === 'ko',
+      'Mixed English and Korean lyrics detect Korean only');
+    check(detectRomanizeLanguages(makeLines(['Baby 你好世界'])).join() === 'zh',
+      'Han lyrics without kana or Cantonese markers detect Mandarin');
+    check(detectRomanizeLanguages(makeLines(['喺呢度 唔該'])).join() === 'yue' &&
+      detectRomanizeLanguages(makeLines(['今天我'], { lang: 'yue' })).join() === 'yue' &&
+      detectRomanizeLanguages(makeLines(['今天我'], { lang: 'zh-HK' })).join() === 'yue',
+      'Cantonese lyrics detect via markers or xml:lang');
+    check(detectRomanizeLanguages(makeLines(['君の中にある'])).length === 0 &&
+      detectRomanizeLanguages(makeLines(['永遠'], { lang: 'ja' })).length === 0,
+      'Japanese lyrics are never misclassified as Chinese');
+    check(detectRomanizeLanguages(makeLines(['보고 싶다', '你好世界'])).join() === 'ko,zh',
+      'Bilingual Korean and Mandarin lyrics detect both languages');
+    check(detectRomanizeLanguages(makeLines(['한자 漢字'])).join() === 'ko',
+      'A stray Hanja word inside a Korean line does not trigger the Mandarin dictionary');
+    check(!needsRomanization(makeLines(['보고 싶다'], { romanization: 'apple' })) &&
+      !needsRomanization(makeLines(['Hello world'])),
+      'Apple-romanized and Latin-only lyrics skip Liquid Lyrics romanization');
+
+    const loadedUrls: string[] = [];
+    let failFirstKo = true;
+    const mockRomanize = createRomanizer(async url => {
+      loadedUrls.push(url);
+      if (url === ROMANIZER_CDN_URLS.ko) {
+        if (failFirstKo) {
+          failFirstKo = false;
+          throw new Error('CDN offline');
+        }
+        return { romanize: (run: string) => ({ '좋아해': 'joahae', '보고': 'bogo', '싶다': 'sipda', '실패': '실패' }[run] ?? run) };
+      }
+      if (url === ROMANIZER_CDN_URLS.zh) {
+        return {
+          pinyin: (run: string, opts?: { type?: string }) => {
+            const byChar: Record<string, string[]> = {
+              '你好世界': ['ni', 'hao', 'shi', 'jie'],
+              '我好想你': ['wo', 'hao', 'xiang', 'ni'],
+              '银行': ['yin', 'hang'],
+            };
+            const list = byChar[run];
+            if (opts?.type === 'array') return list ?? [run];
+            return list ? list.join(' ') : run;
+          },
+        };
+      }
+      if (url === ROMANIZER_CDN_URLS.yue) {
+        return {
+          getJyutpingText: (run: string) => ({ '今天我': 'gam1 tin1 ngo5', '寒夜裡': 'hon4 je6 leoi5' }[run] ?? run),
+          getJyutpingList: (run: string) => run === '今天我' ? [['今', 'gam1'], ['天', 'tin1'], ['我', 'ngo5']] : [],
+        };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const kpopTrack: Lyrics = {
+      source: 'amll',
+      instrumental: false,
+      lines: [
+        { text: "I'm super shy", timing: 'word', startMs: 1000, endMs: 2000, agent: null,
+          segments: [{ text: "I'm super shy", startMs: 1000, endMs: 2000, role: null }] },
+        { text: 'Ooh, 좋아해 baby', timing: 'word', startMs: 2000, endMs: 3000, agent: null,
+          segments: [{ text: 'Ooh, ', startMs: 2000, endMs: 2300, role: null }, { text: '좋아해 ', startMs: 2300, endMs: 2700, role: null },
+            { text: 'baby', startMs: 2700, endMs: 3000, role: null }] },
+        { text: '보고 싶다 (좋아해)', timing: 'word', startMs: 3000, endMs: 4000, agent: null,
+          segments: [{ text: '보고 싶다 ', startMs: 3000, endMs: 3500, role: null }, { text: '(좋아해)', startMs: 3500, endMs: 4000, role: 'x-bg' }] },
+      ],
+    };
+    check((await mockRomanize(kpopTrack)) === null, 'Failed CDN load returns null instead of throwing');
+    const koRomanized = await mockRomanize(kpopTrack);
+    check(koRomanized !== null && validLyrics(koRomanized) && koRomanized.romanization === 'liquid-lyrics' &&
+      koRomanized.lines[0].roman === undefined &&
+      koRomanized.lines[1].roman === 'Ooh, joahae baby' &&
+      koRomanized.lines[1].segments.map(segment => segment.roman ?? '').join(',') === ',joahae,' &&
+      koRomanized.lines[2].roman === 'bogo sipda' &&
+      koRomanized.lines[2].segments.map(segment => segment.roman ?? '').join(',') === 'bogo sipda,(joahae)',
+      'Korean retry succeeds, populates word-level segment.roman, keeps English lines untouched, and excludes x-bg from lead roman');
+    const zhWordTrack: Lyrics = {
+      source: 'amll',
+      instrumental: false,
+      lines: [
+        { text: '银行', timing: 'word', startMs: 1000, endMs: 2000, agent: null, segments: [
+          { text: '银', startMs: 1000, endMs: 1500, role: null },
+          { text: '行', startMs: 1500, endMs: 2000, role: null },
+        ] },
+      ],
+    };
+    const zhWordRomanized = await mockRomanize(zhWordTrack);
+    check(zhWordRomanized?.lines[0].segments.map(segment => segment.roman).join() === 'yin,hang',
+      'Word-synced Mandarin groups adjacent Han spans so polyphones keep full-word context per character');
+    const loadsAfterKo = loadedUrls.length;
+    await mockRomanize(kpopTrack);
+    check(loadedUrls.length === loadsAfterKo, 'Successful CDN romanizer is cached across tracks');
+
+    const zhRomanized = await mockRomanize(makeLines(['Baby 你好世界', '我好想你，I miss you', 'Pure English']));
+    check(zhRomanized?.romanization === 'liquid-lyrics' &&
+      zhRomanized.lines[0].roman === 'Baby ni hao shi jie' &&
+      zhRomanized.lines[1].roman === 'wo hao xiang ni，I miss you' &&
+      zhRomanized.lines[2].roman === undefined,
+      'Mandarin romanization strips tones, avoids double spaces, and leaves English lines untouched');
+
+    const yueRomanized = await mockRomanize(makeLines(['今天我 寒夜裡'], { lang: 'yue' }));
+    check(yueRomanized?.romanization === 'liquid-lyrics' &&
+      yueRomanized.lines[0].roman === 'gam tin ngo hon je leoi',
+      'Cantonese romanization strips tone numbers into plain letters');
+
+    check((await mockRomanize(makeLines(['실패']))) === null,
+      'Half-converted lines leaving Hangul behind are rejected instead of shipping broken romanization');
+
+    const romanCtrl = createLyricsController(async q => makeLines([q.song]), { resolveIsrc: () => undefined });
+    await romanCtrl.onTrackChange({ uri: 'spotify:track:1111111111111111111111', name: '좋아해', artists: [{ name: 'Artist' }] });
+    const firstQuery = romanCtrl.getState().query!;
+    romanCtrl.setSongwriters(firstQuery, ['Writer One']);
+    romanCtrl.setRomanization(firstQuery, { ...romanCtrl.getState().result!, romanization: 'liquid-lyrics',
+      lines: [{ ...romanCtrl.getState().result!.lines[0], roman: 'joahae' }] });
+    check(romanCtrl.getState().result?.romanization === 'liquid-lyrics' &&
+      romanCtrl.getState().result?.songwriters?.join() === 'Writer One',
+      'Controller setRomanization preserves already-loaded songwriters');
+    await romanCtrl.onTrackChange({ uri: 'spotify:track:2222222222222222222222', name: 'Next Song', artists: [{ name: 'Artist' }] });
+    romanCtrl.setRomanization(firstQuery, { ...makeLines(['좋아해']), romanization: 'liquid-lyrics' });
+    check(romanCtrl.getState().result?.romanization === undefined,
+      'Controller ignores stale setRomanization after track change');
+    romanCtrl.destroy();
   } finally {
     globalThis.fetch = originalFetch;
     (globalThis as any).Spicetify = originalSpicetify;

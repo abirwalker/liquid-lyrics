@@ -2,16 +2,18 @@ import { isDev, logger } from './utils/logger';
 import { claimInstance, legacyCopyLoaded, originOf, ownSource, releaseInstance, watchForLegacyCopy, type Instance } from './utils/instance';
 import { checkCopies, findManualCopies, isMarkedClean, showManualCopies, showNotice, type CopyReport } from './utils/duplicates';
 import { fetchLyrics } from './lyrics/chain';
+import { needsRomanization, romanizeLyrics } from './lyrics/romanize';
 import { createLyricsController, initPlayerListener } from './player/listener';
 import { fetchSpotifySongwriters } from './player/credits';
 import { LyricsView } from './renderer/lyrics-view';
 import { MARKED_INSTRUMENTAL_SOURCE, setMarkedInstrumental } from './storage/instrumental-marks';
+import { isAutoRomanizeOn, isRomanizationOn } from './storage/romanization-setting';
 import { needsUpdateNotice, usedBefore } from './storage/seen-version';
 import { defaultCache } from './storage/cache';
 import { showUpdateNotice } from './renderer/update-notice';
 import { SETTINGS_ICON, closeSettings, openSettings } from './renderer/settings-panel';
 import { addProfileMenuItem } from './renderer/profile-menu';
-import type { LyricsResult } from './types/types';
+import type { LyricsQuery, LyricsResult } from './types/types';
 
 declare global {
   interface Window {
@@ -312,8 +314,22 @@ async function main() {
     }
   }, { signal: events.signal });
 
+  let romanizingQuery: LyricsQuery | null = null;
+  function maybeRomanize(result: LyricsResult | null, query: LyricsQuery | null) {
+    if (!result || !query || result.instrumental || result.romanization ||
+        !isRomanizationOn() || !isAutoRomanizeOn()) return;
+    if (romanizingQuery === query || !needsRomanization(result)) return;
+    romanizingQuery = query;
+    void romanizeLyrics(result).then(romanized => {
+      if (romanized && isRomanizationOn() && isAutoRomanizeOn()) controller.setRomanization(query, romanized);
+    }).finally(() => {
+      if (romanizingQuery === query) romanizingQuery = null;
+    });
+  }
+
   const controller = createLyricsController(fetchLyrics, {
     onLyricsLoaded: (result, query) => {
+      maybeRomanize(result, query);
       if (!result || result.instrumental || result.songwriters?.length || !query.spotifyId) return;
       void fetchSpotifySongwriters(query.spotifyId).then(songwriters => controller.setSongwriters(query, songwriters));
     },
@@ -366,7 +382,11 @@ async function main() {
       version,
       reloadLyrics: () => void controller.refetch(controller.getState().item ?? spicetify.Player.data?.item, false),
       showWhatsNew: () => void whatsNewWithRefresh().then(remove => teardown.push(remove)),
-      applyRomanization: () => lyricsView.refreshRomanization(),
+      applyRomanization: () => {
+        lyricsView.refreshRomanization();
+        const { result, query } = controller.getState();
+        maybeRomanize(result, query);
+      },
     });
   }
   teardown.push(closeSettings);

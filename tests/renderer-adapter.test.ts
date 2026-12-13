@@ -427,6 +427,79 @@ function runAdapterTests() {
   assert.ok(amllConverted.every(line => line.romanLyric === '' && line.words.every(word => word.romanWord === undefined)),
     'AMLL lines without Apple romanization emit no romanization');
 
+  // Word-synced lyrics with line-level Liquid Lyrics romanization (e.g. Korean/Chinese without Apple romanization).
+  const lineRomanOnWordSync: LyricsResult = {
+    source: 'amll',
+    instrumental: false,
+    romanization: 'liquid-lyrics',
+    lines: [
+      {
+        text: "I'm super shy",
+        timing: 'word',
+        startMs: 1000,
+        endMs: 2000,
+        agent: null,
+        segments: [{ text: "I'm super shy", startMs: 1000, endMs: 2000, role: null }],
+      },
+      {
+        text: 'Ooh, 좋아해 baby',
+        timing: 'word',
+        startMs: 2000,
+        endMs: 4000,
+        agent: null,
+        roman: 'Ooh, joahae baby',
+        segments: [
+          { text: 'Ooh, ', startMs: 2000, endMs: 2500, role: null },
+          { text: '좋아해 ', startMs: 2500, endMs: 3300, role: null },
+          { text: 'baby', startMs: 3300, endMs: 4000, role: null },
+        ],
+      },
+    ],
+  };
+  const llBelow = convertToAmllLines(lineRomanOnWordSync, { position: 'below', swap: false });
+  assert.equal(llBelow[0].romanLyric, '', 'pure English line keeps no romanization');
+  assert.equal(llBelow[1].words.length, 3, 'below mode preserves word-by-word karaoke segments');
+  assert.equal(llBelow[1].romanLyric, 'Ooh, joahae baby', 'below mode shows line-level romanization underneath');
+  const llReplace = convertToAmllLines(lineRomanOnWordSync, { position: 'replace', swap: false });
+  assert.equal(llReplace[0].words[0].word, "I'm super shy", 'replace mode keeps pure English lines intact');
+  assert.equal(llReplace[1].words[0].word, 'Ooh, joahae baby', 'replace mode substitutes line-level romanization on word-synced lines');
+  assert.equal(llReplace[1].romanLyric, '');
+  const llSwap = convertToAmllLines(lineRomanOnWordSync, { position: 'below', swap: true });
+  assert.deepEqual([llSwap[1].words[0].word, llSwap[1].romanLyric], ['Ooh, joahae baby', 'Ooh, 좋아해 baby'],
+    'swap mode puts line-level romanization large and original small on word-synced lines');
+
+  // Mixed English + Korean word-synced line with per-word segment.roman and separate space spans.
+  const mixedWordRoman: LyricsResult = {
+    source: 'amll',
+    instrumental: false,
+    romanization: 'liquid-lyrics',
+    lines: [
+      {
+        text: 'Ooh, 좋아해 baby',
+        timing: 'word',
+        startMs: 2000,
+        endMs: 4000,
+        agent: null,
+        roman: 'Ooh, joahae baby',
+        segments: [
+          { text: 'Ooh,', startMs: 2000, endMs: 2500, role: null },
+          { text: ' ', startMs: null, endMs: null, role: null },
+          { text: '좋아해', startMs: 2500, endMs: 3300, role: null, roman: 'joahae' },
+          { text: ' ', startMs: null, endMs: null, role: null },
+          { text: 'baby', startMs: 3300, endMs: 4000, role: null },
+        ],
+      },
+    ],
+  };
+  const mixedBelow = convertToAmllLines(mixedWordRoman, { position: 'below', swap: false });
+  assert.deepEqual(mixedBelow[0].words.map(word => word.romanWord), [undefined, undefined, 'joahae', undefined, undefined],
+    'word-level romanization highlights per word and leaves English words clean');
+  const mixedSwap = convertToAmllLines(mixedWordRoman, { position: 'below', swap: true });
+  assert.equal(mixedSwap[0].words.map(word => word.word).join(''), 'Ooh, joahae baby',
+    'swapping mixed English + Korean words preserves spaces around unromanized words');
+  assert.equal(mixedSwap[0].words.find(word => word.word.trim() === 'joahae')?.romanWord, '좋아해',
+    'swapped Korean word keeps its original word timed underneath');
+
   console.log('All AMLL renderer adapter tests passed successfully!');
 }
 

@@ -7,6 +7,7 @@ export interface RomanizationDisplay {
 }
 
 const ENABLED_KEY = 'liquid-lyrics:romanization';
+const AUTO_KEY = 'liquid-lyrics:auto-romanize';
 const POSITION_KEY = 'liquid-lyrics:romanization-position';
 const SWAP_KEY = 'liquid-lyrics:romanization-swap';
 const POSITIONS: readonly string[] = ['below', 'above', 'replace'];
@@ -18,6 +19,14 @@ export function isRomanizationOn(): boolean {
 
 export function setRomanizationOn(on: boolean): void {
   localStorage.setItem(ENABLED_KEY, on ? 'on' : 'off');
+}
+
+export function isAutoRomanizeOn(): boolean {
+  return localStorage.getItem(AUTO_KEY) !== 'off';
+}
+
+export function setAutoRomanizeOn(on: boolean): void {
+  localStorage.setItem(AUTO_KEY, on ? 'on' : 'off');
 }
 
 export function romanizationPosition(): RomanizationPosition {

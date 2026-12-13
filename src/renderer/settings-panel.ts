@@ -2,7 +2,8 @@ import { defaultCache } from '../storage/cache';
 import { clearMarkedInstrumental, countMarkedInstrumental, isMarkedInstrumental } from '../storage/instrumental-marks';
 import { enableLLDebug, isDebugLogging } from '../utils/logger';
 import {
-  isRomanizationOn, isRomanizationSwapped, romanizationPosition, setRomanizationOn, setRomanizationPosition, setRomanizationSwapped,
+  isAutoRomanizeOn, isRomanizationOn, isRomanizationSwapped, romanizationPosition,
+  setAutoRomanizeOn, setRomanizationOn, setRomanizationPosition, setRomanizationSwapped,
 } from '../storage/romanization-setting';
 import { LiveGlass } from './live-glass';
 import { mountSheet } from './sheet-host';
@@ -157,13 +158,20 @@ function romanizationRows(actions: SettingsActions): HTMLElement[] {
     setRomanizationSwapped(on);
     actions.applyRomanization();
   });
+  const auto = switchControl(isAutoRomanizeOn, on => {
+    setAutoRomanizeOn(on);
+    actions.applyRomanization();
+  });
   const toggle = switchControl(isRomanizationOn, on => {
     setRomanizationOn(on);
     sync();
     actions.applyRomanization();
   });
   const show = settingRow('Show romanization',
-    "See how Japanese, Korean and other non-Latin lyrics are pronounced, for songs whose lyrics come with Apple Music's romanization.", toggle);
+    'Show non-Latin lyrics in English letters so you can sing along.', toggle);
+  const autoRow = settingRow('Liquid Lyrics romanizer',
+    'Generates romanization for songs without an official one. May be less accurate than official sources, especially for harder languages like Japanese. Better than nothing, right? ;]', auto);
+  autoRow.row.classList.add('ll-settings-subrow');
   const place = settingRow('Position', 'Where the romanization goes: under or over each word, or in place of the original lyrics.', positions);
   const main = settingRow('Romanization as main lyrics', '', swap);
   main.row.classList.add('ll-settings-subrow');
@@ -171,12 +179,13 @@ function romanizationRows(actions: SettingsActions): HTMLElement[] {
   function sync() {
     const position = romanizationPosition();
     for (const option of options) option.button.setAttribute('aria-pressed', String(position === option.position));
+    autoRow.row.hidden = !isRomanizationOn();
     place.row.hidden = !isRomanizationOn();
     main.row.hidden = place.row.hidden || position === 'replace';
     main.note.textContent = `The romanization shows full size, with the original lyrics small ${position === 'above' ? 'over' : 'under'} each word.`;
   }
   sync();
-  return [show.row, place.row, main.row];
+  return [show.row, autoRow.row, place.row, main.row];
 }
 
 function debugRow(): HTMLElement {

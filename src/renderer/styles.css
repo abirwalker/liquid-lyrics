@@ -308,6 +308,16 @@ button[data-testid="lyrics-button"],
   contain-intrinsic-size: none;
 }
 
+/* Line-level romanization has no per-word ruby, so move its sub-line above the main line in Above mode. */
+#liquid-lyrics-overlay.ll-roman-above .FmKaba_lyricLine {
+  display: flex;
+  flex-direction: column;
+}
+
+#liquid-lyrics-overlay.ll-roman-above .FmKaba_lyricLine > [data-amll-role="romanization"] {
+  order: -1;
+}
+
 /* AMLL 0.7 positions the dim copy assuming margin 0, but the copy keeps .FmKaba_lyricMainLine (-1em).
    A stylesheet from an older copy (AMLL 0.6, no dim rules) loading later would win that tie and shift
    every inactive line by 1em, so pin it at higher specificity. */

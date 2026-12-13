@@ -31,8 +31,9 @@ function swappedSegments(line: LyricsLine): LyricsSegment[] {
   const segments: LyricsSegment[] = [];
   for (const segment of line.segments) {
     if (segment.roman === undefined) {
-      // Spaces between the original words would double the ones from the romanization.
-      if (segment.text.trim()) segments.push(segment);
+      const previous = segments.at(-1);
+      // Spaces after romanized words come from line.roman, so only keep spaces following unromanized words.
+      if (segment.text.trim() || (previous && previous.roman === undefined)) segments.push(segment);
       continue;
     }
     const at = segment.roman ? lineRoman.indexOf(segment.roman, cursor) : -1;
@@ -55,8 +56,8 @@ function swapWithRomanization(line: LyricsLine): LyricsLine {
     const segments = swappedSegments(line);
     return { ...line, segments, text: segments.map(segment => segment.text).join(''), roman: line.text };
   }
-  if (line.timing !== 'word' && line.roman) {
-    return { ...line, text: line.roman, roman: line.text,
+  if (line.roman) {
+    return { ...line, timing: line.timing === 'word' ? 'line' : line.timing, text: line.roman, roman: line.text,
       segments: [{ text: line.roman, startMs: null, endMs: null, role: null }] };
   }
   return line;
