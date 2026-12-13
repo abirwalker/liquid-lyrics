@@ -6,6 +6,7 @@ import { createBiniLyricsProvider, createBiniSearchPlan, selectBiniIsrcItems, se
 import { scoreCandidate } from '../src/lyrics/providers/matching';
 import { ProviderUnavailable } from '../src/lyrics/providers/request';
 import { fromLRC, fromPlain, fromTTML } from '../src/lyrics/formats';
+import { convertToAmllLines } from '../src/renderer/adapter';
 import { isValidResult as validLyrics } from '../src/types/types';
 import type { LyricsResult as Lyrics, LyricsProvider } from '../src/types/types';
 import { fetchLyricsChain, createDefaultChain, fetchLyrics } from '../src/lyrics/chain';
@@ -330,6 +331,43 @@ export async function runBoundaryChecks() {
     appleRoman.lines[0].segments.map(segment => segment.roman).join() === 'kimi,no,sen' && validLyrics(appleRoman),
     "Apple romanization is read per line and per word, matched by each word's start time");
   check(romanTtml('amll')?.lines[0].roman === undefined, 'Romanization is read from Apple files only');
+  check(fromTTML('amll', '<tt xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><p begin="0" end="2"><span begin="0" end="2">Sung</span>' +
+    '<span ttm:role="x-bg"><span begin="1" end="2">(Echo)</span><span ttm:role="x-translation" xml:lang="zh-CN">回声</span></span>' +
+    '<span ttm:role="x-translation" xml:lang="zh-CN">译文</span><span ttm:role="x-roman">roman</span></p></tt>')?.lines[0].text === 'Sung(Echo)',
+    'AMLL translation and romanization spans stay out of the sung text');
+  const cruelSummerAmll = fromTTML('amll',
+    '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">' +
+    '<body><div begin="8.331" end="11.235"><p begin="8.331" end="11.235" itunes:key="L2" ttm:agent="v1">' +
+    '<span begin="8.331" end="8.466">You</span> <span begin="8.525" end="8.889">know</span> <span begin="8.889" end="9.047">tha</span>' +
+    '<span begin="9.047" end="9.302">t I</span> <span begin="9.384" end="9.677">caught</span> <span begin="9.677" end="10.214">it</span>' +
+    '<span ttm:role="x-translation" xml:lang="zh-CN">你知道我从迷茫中捕获到了自己的心意</span>' +
+    '<span ttm:role="x-bg" begin="9.488" end="11.235">' +
+    '<span begin="9.488" end="9.666">(Oh</span> <span begin="9.666" end="9.819">yeah,</span> <span begin="9.819" end="10.095">you&apos;re</span> ' +
+    '<span begin="10.095" end="10.453">right,</span> <span begin="10.453" end="10.797">I</span> <span begin="10.797" end="10.971">wan</span>' +
+    '<span begin="10.971" end="11.235">t it)</span><span ttm:role="x-translation" xml:lang="zh-CN">哦 没错 那正是我渴求</span>' +
+    '</span></p></div></body></tt>');
+  const cruelSummerLines = convertToAmllLines(cruelSummerAmll, { position: 'below', swap: false });
+  check(cruelSummerLines.length === 2 &&
+    !cruelSummerLines[0].isBG && cruelSummerLines[0].words.map(word => word.word).join('') === 'You know that I caught it' &&
+    cruelSummerLines[1].isBG && cruelSummerLines[1].words.map(word => word.word).join('') === "Oh yeah, you're right, I want it" &&
+    cruelSummerLines.every(line => line.romanLyric === '' && line.words.every(word => word.romanWord === undefined)),
+    'Cruel Summer AMLL TTML drops lead and backing translations and trims backing brackets in adapter');
+  const yoruNiKakeruAmll = fromTTML('amll',
+    '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">' +
+    '<body><div begin="00:01.737" end="00:06.722"><p begin="00:01.737" end="00:06.722" ttm:agent="v1" itunes:key="L1">' +
+    '<span begin="00:01.737" end="00:02.175">沈</span><span begin="00:02.175" end="00:02.592">む</span><span begin="00:02.592" end="00:02.896">よ</span>' +
+    '<span begin="00:02.896" end="00:03.122">う</span><span begin="00:03.122" end="00:03.359">に</span><span begin="00:03.359" end="00:03.580">溶</span>' +
+    '<span begin="00:03.580" end="00:03.802">け</span><span begin="00:03.802" end="00:04.073">て</span><span begin="00:04.073" end="00:04.319">ゆ</span>' +
+    '<span begin="00:04.319" end="00:04.486">く</span><span begin="00:04.486" end="00:04.652">よ</span><span begin="00:04.652" end="00:05.036">う</span>' +
+    '<span begin="00:05.036" end="00:06.722">に</span>' +
+    '<span ttm:role="x-translation" xml:lang="zh-CN">像是沉溺溶化一般</span>' +
+    '<span ttm:role="x-roman">si zu mu yo u ni to ke te yu ku yo u ni</span>' +
+    '</p></div></body></tt>');
+  const yoruLines = convertToAmllLines(yoruNiKakeruAmll, { position: 'below', swap: false });
+  check(yoruNiKakeruAmll?.romanization === undefined && yoruLines.length === 1 &&
+    yoruLines[0].words.map(word => word.word).join('') === '沈むように溶けてゆくように' &&
+    yoruLines[0].romanLyric === '' && yoruLines[0].words.every(word => word.romanWord === undefined),
+    'Yoru ni Kakeru AMLL TTML drops inline translation and x-roman spans');
   check(fromTTML('amll', '<tt><p begin="0" end="2">First voice</p><p begin="0" end="2">Second voice</p></tt>')?.lines.every(line =>
     line.timing === 'line' && line.endMs === 2000) === true,
   'Two genuinely simultaneous timed lines remain synced');
