@@ -13,14 +13,23 @@ export const ROMANIZER_CDN_URLS: Readonly<Record<RomanizeLanguage, string>> = {
 
 const HANGUL = /\p{Script=Hangul}/u;
 const HANGUL_RUN = /\p{Script=Hangul}+/gu;
+const PURE_HANGUL = /^\p{Script=Hangul}+$/u;
+const HANGUL_END_SPACE = /^\p{Script=Hangul}+\s+$/u;
 const KANA = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const HAN = /\p{Script=Han}/u;
 const HAN_RUN = /\p{Script=Han}+/gu;
+const PURE_HAN = /^\p{Script=Han}+$/u;
+const HAN_END_SPACE = /^\p{Script=Han}+\s+$/u;
 const WORD_CHAR = /[\p{L}\p{N}]/u;
+const JAMO_SYLLABLE = /[\u1100-\u1112]?[\u1161-\u1175][\u11A8-\u11C2]?/g;
 // Cantonese-only words that almost never appear in Mandarin lyrics.
 const CANTONESE_HINT = /[嘅咗佢唔喺啲冇嘢咁嗰睇]/u;
 
-type TextConverter = (run: string) => string;
+interface LanguageRomanizer {
+  convertRun(run: string): string;
+  /** Per-character or per-syllable romanization for a continuous Hangul/Han run when 1-to-1 aligned. */
+  convertUnits?(run: string): string[] | null;
+}
 
 function isBackgroundSegment(segment: LyricsSegment): boolean {
   return segment.role === 'x-bg' || segment.role === 'background';
@@ -33,7 +42,7 @@ function leadTextOf(line: LyricsLine): string {
   return lead || line.text;
 }
 
-function replaceHanRuns(text: string, convertRun: TextConverter): string {
+function replaceHanRuns(text: string, convertRun: (run: string) => string): string {
   return text.replace(HAN_RUN, (run, offset: number, full: string) => {
     const converted = convertRun(run).replace(/\s+/g, ' ').trim();
     if (!converted) return run;
@@ -45,26 +54,156 @@ function replaceHanRuns(text: string, convertRun: TextConverter): string {
   });
 }
 
-function extractConverter(language: RomanizeLanguage, mod: unknown): TextConverter | null {
+function extractRomanizer(language: RomanizeLanguage, mod: unknown): LanguageRomanizer | null {
   if (!mod || typeof mod !== 'object') return null;
   const record = mod as Record<string, unknown>;
   const fallback = record.default && typeof record.default === 'object'
     ? record.default as Record<string, unknown> : null;
+  const pick = (name: string) =>
+    typeof record[name] === 'function' ? record[name] as (...args: any[]) => unknown
+      : typeof fallback?.[name] === 'function' ? fallback[name] as (...args: any[]) => unknown : null;
+
   if (language === 'ko') {
-    const fn = typeof record.romanize === 'function' ? record.romanize
-      : typeof fallback?.romanize === 'function' ? fallback.romanize : null;
-    return fn ? (run: string) => String((fn as (text: string) => unknown)(run)) : null;
+    const romanize = pick('romanize');
+    if (!romanize) return null;
+    const splitJamos = pick('splitHangulToJamos');
+    const applyRules = pick('applyPronunciationRules');
+    const applyMapping = pick('applyRomanMapping');
+    const convertRun = (run: string) => String(romanize(run));
+    const convertUnits = splitJamos && applyRules && applyMapping ? (run: string): string[] | null => {
+      const split = splitJamos(run) as { jamoString?: unknown } | null;
+      if (typeof split?.jamoString !== 'string') return null;
+      const pronounced = String(applyRules(split.jamoString));
+      const syllables = pronounced.match(JAMO_SYLLABLE);
+      if (!syllables || syllables.length !== [...run].length) return null;
+      const mapped = syllables.map(syllable => String(applyMapping(syllable)));
+      return mapped.join('') === convertRun(run) ? mapped : null;
+    } : undefined;
+    return { convertRun, convertUnits };
   }
+
   if (language === 'zh') {
-    const fn = typeof record.pinyin === 'function' ? record.pinyin
-      : typeof fallback?.pinyin === 'function' ? fallback.pinyin : null;
-    return fn ? (run: string) => String((fn as (text: string, options: { toneType: 'none' }) => unknown)(run, { toneType: 'none' })) : null;
+    const pinyin = pick('pinyin');
+    if (!pinyin) return null;
+    return {
+      convertRun: (run: string) => String(pinyin(run, { toneType: 'none' })),
+      convertUnits: (run: string) => {
+        const list = pinyin(run, { toneType: 'none', type: 'array' });
+        if (!Array.isArray(list) || list.length !== [...run].length) return null;
+        const units = list.map(item => String(item).trim());
+        return units.every(Boolean) ? units : null;
+      },
+    };
   }
-  const fn = typeof record.getJyutpingText === 'function' ? record.getJyutpingText
-    : typeof fallback?.getJyutpingText === 'function' ? fallback.getJyutpingText : null;
-  return fn
-    ? (run: string) => String((fn as (text: string) => unknown)(run)).replace(/[1-6]/g, '')
-    : null;
+
+  const getJyutpingText = pick('getJyutpingText');
+  if (!getJyutpingText) return null;
+  const getJyutpingList = pick('getJyutpingList');
+  return {
+    convertRun: (run: string) => String(getJyutpingText(run)).replace(/[1-6]/g, ''),
+    convertUnits: getJyutpingList ? (run: string) => {
+      const list = getJyutpingList(run);
+      if (!Array.isArray(list) || list.length !== [...run].length) return null;
+      const units = list.map(entry => Array.isArray(entry) && typeof entry[1] === 'string'
+        ? entry[1].replace(/[1-6]/g, '').trim() : '');
+      return units.every(Boolean) ? units : null;
+    } : undefined,
+  };
+}
+
+function romanizeText(text: string, ko: LanguageRomanizer | undefined, han: LanguageRomanizer | undefined): string | null {
+  const hasHangul = Boolean(ko && HANGUL.test(text));
+  const hasHan = Boolean(han && HAN.test(text));
+  if (!hasHangul && !hasHan) return null;
+
+  let out = text;
+  try {
+    // Replace Hangul runs only so English words keep their original casing and punctuation.
+    if (hasHangul && ko) out = out.replace(HANGUL_RUN, run => ko.convertRun(run));
+    if (hasHan && han) out = replaceHanRuns(out, han.convertRun);
+  } catch {
+    return null;
+  }
+
+  const cleaned = out.replace(/[ \t]{2,}/g, ' ').trim();
+  // Never show a half-converted line with target-script characters left behind.
+  if (!cleaned || cleaned === text || (hasHangul && HANGUL.test(cleaned)) || (hasHan && HAN.test(cleaned))) {
+    return null;
+  }
+  return cleaned;
+}
+
+function romanizeWordSegments(
+  segments: LyricsSegment[],
+  ko: LanguageRomanizer | undefined,
+  han: LanguageRomanizer | undefined,
+): LyricsSegment[] {
+  const updated = segments.map(segment => ({ ...segment }));
+  const assignGroup = (indices: number[], romanizer: LanguageRomanizer, joinWith: string) => {
+    const pieces = indices.map(index => updated[index].text.trim());
+    const joined = pieces.join('');
+    let units: string[] | null = null;
+    try {
+      units = romanizer.convertUnits?.(joined) ?? null;
+    } catch {
+      units = null;
+    }
+    if (units && units.length === [...joined].length) {
+      let cursor = 0;
+      for (let k = 0; k < indices.length; k++) {
+        const count = [...pieces[k]].length;
+        const slice = units.slice(cursor, cursor + count).join(joinWith).trim();
+        cursor += count;
+        if (slice) updated[indices[k]].roman = slice;
+      }
+      return;
+    }
+    let full = '';
+    try {
+      full = romanizer.convertRun(joined).replace(/\s+/g, ' ').trim();
+    } catch {
+      return;
+    }
+    if (!full || HANGUL.test(full) || HAN.test(full)) return;
+    updated[indices[0]].roman = full;
+    for (let k = 1; k < indices.length; k++) updated[indices[k]].roman = '';
+  };
+
+  for (let i = 0; i < updated.length; i++) {
+    const segment = updated[i];
+    if (segment.startMs === null || !segment.text.trim()) continue;
+    const isBg = isBackgroundSegment(segment);
+
+    // Group adjacent pure-Hangul or pure-Han timed spans so syllable-split words keep pronunciation and polyphone context.
+    if (ko && PURE_HANGUL.test(segment.text)) {
+      const group = [i];
+      while (i + 1 < updated.length && updated[i + 1].startMs !== null && isBackgroundSegment(updated[i + 1]) === isBg) {
+        if (PURE_HANGUL.test(updated[i + 1].text)) group.push(++i);
+        else if (HANGUL_END_SPACE.test(updated[i + 1].text)) { group.push(++i); break; }
+        else break;
+      }
+      if (group.length > 1) {
+        assignGroup(group, ko, '');
+        continue;
+      }
+    } else if (han && PURE_HAN.test(segment.text)) {
+      const group = [i];
+      while (i + 1 < updated.length && updated[i + 1].startMs !== null && isBackgroundSegment(updated[i + 1]) === isBg) {
+        if (PURE_HAN.test(updated[i + 1].text)) group.push(++i);
+        else if (HAN_END_SPACE.test(updated[i + 1].text)) { group.push(++i); break; }
+        else break;
+      }
+      if (group.length > 1) {
+        assignGroup(group, han, ' ');
+        continue;
+      }
+    }
+
+    const trimmed = segment.text.trim();
+    const converted = romanizeText(trimmed, ko, han);
+    if (converted) segment.roman = converted;
+  }
+  return updated;
 }
 
 /** Detects which CDN romanizers are needed for a lyric result (skipping tracks that already have romanization or Japanese). */
@@ -98,22 +237,22 @@ function defaultLoadModule(url: string): Promise<unknown> {
 }
 
 export function createRomanizer(loadModule: ModuleLoader = defaultLoadModule) {
-  const converters = new Map<RomanizeLanguage, Promise<TextConverter | null>>();
+  const romanizers = new Map<RomanizeLanguage, Promise<LanguageRomanizer | null>>();
 
-  function loadConverter(language: RomanizeLanguage): Promise<TextConverter | null> {
-    const cached = converters.get(language);
+  function loadRomanizer(language: RomanizeLanguage): Promise<LanguageRomanizer | null> {
+    const cached = romanizers.get(language);
     if (cached) return cached;
     const loading = loadModule(ROMANIZER_CDN_URLS[language]).then(mod => {
-      const converter = extractConverter(language, mod);
-      if (!converter) converters.delete(language);
-      return converter;
+      const romanizer = extractRomanizer(language, mod);
+      if (!romanizer) romanizers.delete(language);
+      return romanizer;
     }).catch((error: unknown) => {
       // Drop failed loads so coming back online or playing the next song can retry.
-      converters.delete(language);
+      romanizers.delete(language);
       logger.warn(`[Liquid Lyrics] Romanizer (${language}) unavailable:`, error);
       return null;
     });
-    converters.set(language, loading);
+    romanizers.set(language, loading);
     return loading;
   }
 
@@ -121,10 +260,10 @@ export function createRomanizer(loadModule: ModuleLoader = defaultLoadModule) {
     const languages = detectRomanizeLanguages(result);
     if (!languages.length) return null;
 
-    const loaded = new Map<RomanizeLanguage, TextConverter>();
+    const loaded = new Map<RomanizeLanguage, LanguageRomanizer>();
     await Promise.all(languages.map(async language => {
-      const converter = await loadConverter(language);
-      if (converter) loaded.set(language, converter);
+      const romanizer = await loadRomanizer(language);
+      if (romanizer) loaded.set(language, romanizer);
     }));
     if (!loaded.size) return null;
 
@@ -134,26 +273,14 @@ export function createRomanizer(loadModule: ModuleLoader = defaultLoadModule) {
 
     const lines = result.lines.map(line => {
       const source = leadTextOf(line);
-      const lineHasHangul = Boolean(ko && HANGUL.test(source));
-      const lineHasHan = Boolean(han && HAN.test(source));
-      if (!lineHasHangul && !lineHasHan) return line;
-
-      let out = source;
-      try {
-        // Replace Hangul runs only so English words keep their original casing and punctuation.
-        if (lineHasHangul && ko) out = out.replace(HANGUL_RUN, run => ko(run));
-        if (lineHasHan && han) out = replaceHanRuns(out, han);
-      } catch {
-        return line;
-      }
-
-      const cleaned = out.replace(/[ \t]{2,}/g, ' ').trim();
-      // Never show a half-converted line with target-script characters left behind.
-      if (!cleaned || cleaned === source || (lineHasHangul && HANGUL.test(cleaned)) || (lineHasHan && HAN.test(cleaned))) {
-        return line;
-      }
+      const lineRoman = romanizeText(source, ko, han);
+      if (!lineRoman) return line;
       romanizedCount++;
-      return { ...line, roman: cleaned };
+      if (line.timing === 'word') {
+        const segments = romanizeWordSegments(line.segments, ko, han);
+        return { ...line, roman: lineRoman, segments };
+      }
+      return { ...line, roman: lineRoman };
     });
 
     if (romanizedCount === 0) return null;

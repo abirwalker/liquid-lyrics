@@ -1793,10 +1793,24 @@ export async function runBoundaryChecks() {
         return { romanize: (run: string) => ({ '좋아해': 'joahae', '보고': 'bogo', '싶다': 'sipda', '실패': '실패' }[run] ?? run) };
       }
       if (url === ROMANIZER_CDN_URLS.zh) {
-        return { pinyin: (run: string) => ({ '你好世界': 'ni hao shi jie', '我好想你': 'wo hao xiang ni' }[run] ?? run) };
+        return {
+          pinyin: (run: string, opts?: { type?: string }) => {
+            const byChar: Record<string, string[]> = {
+              '你好世界': ['ni', 'hao', 'shi', 'jie'],
+              '我好想你': ['wo', 'hao', 'xiang', 'ni'],
+              '银行': ['yin', 'hang'],
+            };
+            const list = byChar[run];
+            if (opts?.type === 'array') return list ?? [run];
+            return list ? list.join(' ') : run;
+          },
+        };
       }
       if (url === ROMANIZER_CDN_URLS.yue) {
-        return { getJyutpingText: (run: string) => ({ '今天我': 'gam1 tin1 ngo5', '寒夜裡': 'hon4 je6 leoi5' }[run] ?? run) };
+        return {
+          getJyutpingText: (run: string) => ({ '今天我': 'gam1 tin1 ngo5', '寒夜裡': 'hon4 je6 leoi5' }[run] ?? run),
+          getJyutpingList: (run: string) => run === '今天我' ? [['今', 'gam1'], ['天', 'tin1'], ['我', 'ngo5']] : [],
+        };
       }
       throw new Error(`Unexpected URL: ${url}`);
     });
@@ -1819,8 +1833,23 @@ export async function runBoundaryChecks() {
     check(koRomanized !== null && validLyrics(koRomanized) && koRomanized.romanization === 'liquid-lyrics' &&
       koRomanized.lines[0].roman === undefined &&
       koRomanized.lines[1].roman === 'Ooh, joahae baby' &&
-      koRomanized.lines[2].roman === 'bogo sipda',
-      'Korean retry succeeds, keeps English lines untouched, preserves casing, and excludes x-bg from lead roman');
+      koRomanized.lines[1].segments.map(segment => segment.roman ?? '').join(',') === ',joahae,' &&
+      koRomanized.lines[2].roman === 'bogo sipda' &&
+      koRomanized.lines[2].segments.map(segment => segment.roman ?? '').join(',') === 'bogo sipda,(joahae)',
+      'Korean retry succeeds, populates word-level segment.roman, keeps English lines untouched, and excludes x-bg from lead roman');
+    const zhWordTrack: Lyrics = {
+      source: 'amll',
+      instrumental: false,
+      lines: [
+        { text: '银行', timing: 'word', startMs: 1000, endMs: 2000, agent: null, segments: [
+          { text: '银', startMs: 1000, endMs: 1500, role: null },
+          { text: '行', startMs: 1500, endMs: 2000, role: null },
+        ] },
+      ],
+    };
+    const zhWordRomanized = await mockRomanize(zhWordTrack);
+    check(zhWordRomanized?.lines[0].segments.map(segment => segment.roman).join() === 'yin,hang',
+      'Word-synced Mandarin groups adjacent Han spans so polyphones keep full-word context per character');
     const loadsAfterKo = loadedUrls.length;
     await mockRomanize(kpopTrack);
     check(loadedUrls.length === loadsAfterKo, 'Successful CDN romanizer is cached across tracks');
