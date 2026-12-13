@@ -55,8 +55,8 @@ function swapWithRomanization(line: LyricsLine): LyricsLine {
     const segments = swappedSegments(line);
     return { ...line, segments, text: segments.map(segment => segment.text).join(''), roman: line.text };
   }
-  if (line.timing !== 'word' && line.roman) {
-    return { ...line, text: line.roman, roman: line.text,
+  if (line.roman) {
+    return { ...line, timing: line.timing === 'word' ? 'line' : line.timing, text: line.roman, roman: line.text,
       segments: [{ text: line.roman, startMs: null, endMs: null, role: null }] };
   }
   return line;

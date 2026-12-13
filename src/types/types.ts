@@ -23,7 +23,9 @@ export interface LyricsResult {
   cached?: boolean;
   songwriters?: string[];
   /** Who romanized the lyrics, for the credits line. */
-  romanization?: 'apple';
+  romanization?: 'apple' | 'liquid-lyrics';
+  /** Language tag from the lyric file (e.g. TTML xml:lang), used to pick a romanizer. */
+  lang?: string;
 }
 
 export interface LyricsQuery {
@@ -86,7 +88,8 @@ export function isValidResult(value: unknown): value is LyricsResult {
       typeof value.instrumental !== 'boolean' || !Array.isArray(value.lines)) return false;
   if (value.songwriters !== undefined && (!Array.isArray(value.songwriters) ||
       !value.songwriters.every(name => typeof name === 'string' && name.trim()))) return false;
-  if (value.romanization !== undefined && value.romanization !== 'apple') return false;
+  if (value.romanization !== undefined && value.romanization !== 'apple' && value.romanization !== 'liquid-lyrics') return false;
+  if (value.lang !== undefined && (typeof value.lang !== 'string' || !value.lang.trim())) return false;
   if (value.instrumental) return value.lines.length === 0;
   if (!value.lines.length) return false;
   let previousStart = -1;

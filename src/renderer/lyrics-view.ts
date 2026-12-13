@@ -3,7 +3,7 @@ import '@applemusic-like-lyrics/core/style.css';
 import './styles.css';
 import type { LyricsResult } from '../types/types';
 import { convertToAmllLines, type DisplayLyricLine } from './adapter';
-import { romanizationDisplay } from '../storage/romanization-setting';
+import { isAutoRomanizeOn, romanizationDisplay, type RomanizationDisplay } from '../storage/romanization-setting';
 import { getSongwriters, isRecord } from '../types/types';
 import { TrackPanel } from './track-panel';
 import { FullscreenControls } from './fullscreen-controls';
@@ -160,6 +160,18 @@ class CreditsLyricPlayer extends DomLyricPlayer {
       cancelSettle();
       origDispose();
     };
+    // AMLL places the dim copy assuming the main line starts at the top of the row; in Above mode the
+    // romanization sub-line sits above it, so use the main line's actual offsetTop instead.
+    const brightness = line.brightness;
+    if (brightness && typeof brightness.measureGeometry === 'function') {
+      const origMeasure = brightness.measureGeometry.bind(brightness);
+      brightness.measureGeometry = (mainStyle?: CSSStyleDeclaration) => {
+        const geom = origMeasure(mainStyle);
+        const main = brightness.main as HTMLElement | undefined;
+        if (!geom || !main || main.offsetParent !== main.parentElement) return geom;
+        return { ...geom, top: `${main.offsetTop}px` };
+      };
+    }
     // AMLL 0.7 reads padding from the first word only and applies it to every word, but our CSS pads
     // normal words .15em and leaves emphasized words at AMLL's 1em. A line starting with an emphasized
     // word then gets every highlight slice too narrow, lighting only part of each word.
@@ -476,6 +488,7 @@ export class LyricsView {
   private finalLyricStart: number | null = null;
   private creditsReadable = false;
   private creditResult: LyricsResult | null = null;
+  private lastRomanizationKey = 'off';
   private backingCues: Array<{ element: HTMLElement; wrapper: HTMLElement; startMs: number; endMs: number; inferred: boolean }> = [];
   private isOpen = false;
   private animFrameId: number | null = null;
@@ -639,12 +652,15 @@ export class LyricsView {
       return;
     }
 
-    const lines = convertToAmllLines(result, romanizationDisplay());
+    const romanization = this.romanizationFor(result);
+    const lines = convertToAmllLines(result, romanization);
     if (lines.length === 0) {
       this.showStatus(getNoLyricsMessage());
       return;
     }
 
+    this.lastRomanizationKey = this.romanizationKey(romanization);
+    this.overlay.classList.toggle('ll-roman-above', romanization?.position === 'above');
     this.lines = lines;
     this.finalLyricStart = lines.filter(line => !line.isBG && line.words.some(word => word.word.trim()))
       .at(-1)?.startTime ?? null;
@@ -670,10 +686,22 @@ export class LyricsView {
     this.wakeLoop();
   }
 
+  private romanizationFor(result: LyricsResult): RomanizationDisplay | null {
+    if (!result.romanization) return null;
+    if (result.romanization === 'liquid-lyrics' && !isAutoRomanizeOn()) return null;
+    return romanizationDisplay();
+  }
+
+  private romanizationKey(display: RomanizationDisplay | null): string {
+    return display ? `${display.position}:${display.swap}` : 'off';
+  }
+
   /** Shows the current lyrics again after the romanization setting changes. */
   public refreshRomanization() {
-    // Tracks without romanization render identically, so rebuilding them only resets scroll and animations.
-    if (this.creditResult?.romanization) this.setLyrics(this.creditResult);
+    if (!this.creditResult) return;
+    // Skip rebuilding when the effective romanization display for this track did not change.
+    const nextKey = this.romanizationKey(this.romanizationFor(this.creditResult));
+    if (nextKey !== this.lastRomanizationKey) this.setLyrics(this.creditResult);
   }
 
   private refreshBackingCues() {
@@ -736,17 +764,21 @@ export class LyricsView {
     provider.className = 'll-credits-source';
     provider.textContent = `Provided by ${PROVIDER_CREDITS.get(result.source) ?? result.source}`;
     footer.appendChild(provider);
-    if (result.romanization === 'apple' && romanizationDisplay()) {
+    if (result.romanization && this.romanizationFor(result)) {
       const romanizer = document.createElement('p');
       romanizer.className = 'll-credits-source';
-      romanizer.textContent = 'Romanization by Apple Music';
+      romanizer.textContent = result.romanization === 'apple'
+        ? 'Romanization by Apple Music'
+        : 'Romanization by Liquid Lyrics';
       footer.appendChild(romanizer);
     }
     return footer;
   }
 
   private showStatus(message: string, loading = false) {
+    this.overlay.classList.remove('ll-roman-above');
     this.creditResult = null;
+    this.lastRomanizationKey = 'off';
     this.finalLyricStart = null;
     this.updateCreditFocus(0);
     this.lines = [];

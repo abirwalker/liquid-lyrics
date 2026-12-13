@@ -1305,6 +1305,7 @@ try {
   // Toggling romanization settings must leave non-romanized songs untouched, while still updating romanized ones.
   await evaluate(`(() => {
     localStorage.removeItem('liquid-lyrics:romanization');
+    localStorage.removeItem('liquid-lyrics:auto-romanize');
     localStorage.removeItem('liquid-lyrics:romanization-position');
     localStorage.removeItem('liquid-lyrics:romanization-swap');
     fixture.view.setLyrics(fixture.fixture('word'));
@@ -1347,12 +1348,67 @@ try {
     undefined, 'turning romanization off removes it from romanized lyrics');
   assert.equal(await evaluate("document.querySelector('.ll-credits')?.textContent.includes('Romanization by Apple Music')"),
     false, 'turning romanization off removes the Apple Music romanization credit');
+  await evaluate(`[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Show romanization').querySelector('.ll-settings-switch').click();
+    fixture.view.setLyrics({ source: 'lrclib', instrumental: false, romanization: 'liquid-lyrics', lines: [
+      { text: '보고 싶다', timing: 'line', startMs: 1000, endMs: 3000, agent: null, roman: 'bogo sipda',
+        segments: [{ text: '보고 싶다', startMs: null, endMs: null, role: null }] },
+      { text: '너무 보고 싶어', timing: 'line', startMs: 4000, endMs: 6000, agent: null, roman: 'neomu bogo sipeo',
+        segments: [{ text: '너무 보고 싶어', startMs: null, endMs: null, role: null }] },
+    ] });
+    fixture.setProgress(1500);`);
+  await until("document.querySelector('[data-amll-role=\"romanization\"]')?.textContent === 'bogo sipda'");
+  assert.equal(await evaluate("document.querySelector('.ll-credits')?.textContent.includes('Romanization by Liquid Lyrics')"),
+    true, 'Liquid Lyrics romanization shows its own credit line when enabled');
+  const readLineRomanPos = () => evaluate(`(() => {
+    const line = document.querySelector('.ll-player .FmKaba_lyricLine:has(.FmKaba_lyricMainLine)');
+    const main = line.querySelector('.FmKaba_lyricMainLine:not(.FmKaba_lyricMainLineDim)');
+    const dim = line.querySelector('.FmKaba_lyricMainLineDim');
+    const roman = line.querySelector('[data-amll-role="romanization"]');
+    const mainRect = main.getBoundingClientRect();
+    const padTop = parseFloat(getComputedStyle(main).paddingTop) || 0;
+    const padBottom = parseFloat(getComputedStyle(main).paddingBottom) || 0;
+    const romanRect = roman.getBoundingClientRect();
+    const dimRect = dim?.getBoundingClientRect();
+    return {
+      romanTop: romanRect.top,
+      romanBottom: romanRect.bottom,
+      mainTextTop: mainRect.top + padTop,
+      mainTextBottom: mainRect.bottom - padBottom,
+      dimDeltaY: dimRect ? Math.abs(dimRect.top - mainRect.top) : 0,
+      dimDeltaX: dimRect ? Math.abs(dimRect.left - mainRect.left) : 0,
+    };
+  })()`);
+  const aboveLinePos = await readLineRomanPos();
+  assert.ok(aboveLinePos.romanTop < aboveLinePos.mainTextTop && aboveLinePos.romanBottom <= aboveLinePos.mainTextTop + 2,
+    `Above mode places line-level romanization above the lyric line: ${JSON.stringify(aboveLinePos)}`);
+  assert.ok(aboveLinePos.dimDeltaY <= 1 && aboveLinePos.dimDeltaX <= 1,
+    `Above mode keeps the dim copy aligned with the main line: ${JSON.stringify(aboveLinePos)}`);
+  await evaluate(`[...document.querySelectorAll('.ll-settings-segmented button')].find(button => button.textContent === 'Below').click()`);
+  await until("!document.getElementById('liquid-lyrics-overlay').classList.contains('ll-roman-above') && document.querySelector('.ll-player .FmKaba_lyricLine:has(.FmKaba_lyricMainLine) [data-amll-role=\"romanization\"]')?.textContent === 'bogo sipda'");
+  const belowLinePos = await readLineRomanPos();
+  assert.ok(belowLinePos.romanTop >= belowLinePos.mainTextBottom - 2,
+    `Below mode places line-level romanization below the lyric line: ${JSON.stringify(belowLinePos)}`);
+  // Turning off Liquid Lyrics romanizer hides auto-generated romanization while leaving official Apple romanization untouched.
+  await evaluate(`[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Liquid Lyrics romanizer').querySelector('.ll-settings-switch').click()`);
+  await until("fixture.view.player.currentLyricGroups[0]?.mainLine.getLine().romanLyric === ''");
+  assert.equal(await evaluate("document.querySelector('.ll-credits')?.textContent.includes('Romanization by Liquid Lyrics')"),
+    false, 'disabling Liquid Lyrics romanizer removes its credit and hides auto romanization');
+  await evaluate(`fixture.view.setLyrics(fixture.romanizedFixture()); fixture.setProgress(1500);`);
+  await until("fixture.view.player.currentLyricGroups[0]?.mainLine.getLine().words[0]?.romanWord === 'kimi'");
+  await evaluate(`(() => {
+    window.__appleBeforeAutoToggle = document.querySelector('.FmKaba_lyricLine:has(.FmKaba_lyricMainLine)');
+    [...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Liquid Lyrics romanizer').querySelector('.ll-settings-switch').click();
+  })()`);
+  assert.equal(await evaluate("document.querySelector('.FmKaba_lyricLine:has(.FmKaba_lyricMainLine)') === window.__appleBeforeAutoToggle && document.querySelector('.ll-credits')?.textContent.includes('Romanization by Apple Music')"),
+    true, 'toggling Liquid Lyrics romanizer leaves Apple Music romanization untouched without rebuilding');
   await evaluate(`(() => {
     delete window.__romanCheckLine;
     delete window.__romanCheckGroup;
     delete window.__romanSavedOff;
     delete window.__romanizedLineBefore;
+    delete window.__appleBeforeAutoToggle;
     localStorage.removeItem('liquid-lyrics:romanization');
+    localStorage.removeItem('liquid-lyrics:auto-romanize');
     localStorage.removeItem('liquid-lyrics:romanization-position');
     localStorage.removeItem('liquid-lyrics:romanization-swap');
     fixture.closeSettings();

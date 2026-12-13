@@ -213,8 +213,11 @@ export function fromTTML(source: string, input: unknown): LyricsResult | null {
       ['http://music.apple.com/lyric-ttml-internal', 'http://itunes.apple.com/lyric-ttml-extensions',
         'http://lrc.red/lyric-ttml-internal'].includes(element.namespaceURI ?? ''))
       .map(element => element.textContent));
+    const lang = (xml.documentElement.getAttribute('xml:lang') ??
+      xml.documentElement.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang'))?.trim();
     const result = { source, instrumental: false, lines,
       ...(songwriters.length ? { songwriters } : {}),
+      ...(lang ? { lang } : {}),
       ...(lines.some(line => line.roman) ? { romanization: 'apple' as const } : {}) };
     return isValidResult(result) ? normalizeCollapsedTiming(result) : null;
   } catch { return null; }
