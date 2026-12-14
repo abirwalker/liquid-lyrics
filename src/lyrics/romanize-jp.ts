@@ -46,6 +46,7 @@ const DIGIT_TOKEN = /^[0-9０-９]+$/;
 const HAS_JAPANESE_SCRIPT = /[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff々]/;
 const JP_KANA_OR_PUNCT_RUN = /[\u3040-\u30ff\u3000-\u303f\uff01-\uff60ー]+/g;
 const LEFTOVER_JP = /[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff々]/;
+const SMALL_YOON = /[ゃゅょぁぃぅぇぉャュョァィゥェォ]/g;
 
 const VOWEL_OF: Record<string, string> = {
   ぁ: 'あ', あ: 'あ', か: 'あ', が: 'あ', さ: 'あ', ざ: 'あ', た: 'あ', だ: 'あ',
@@ -493,6 +494,114 @@ function cleanRomaji(raw: string): string {
   return raw.replace(/[ \t]{2,}/g, ' ').trim();
 }
 
+function moraWeight(reading: LineReading, start: number, end: number, text: string): number {
+  let kana = '';
+  for (let i = start; i < end; i++) {
+    kana += reading.chars[i]?.kana ?? '';
+  }
+  const stripped = kana.replace(/\s+/g, '').replace(SMALL_YOON, '');
+  if (stripped.length > 0) return stripped.length;
+  return text.replace(/\s+/g, '').length || 1;
+}
+
+function resolveSegmentEndMs(segments: LyricsSegment[], index: number, lineEndMs: number | null): number | null {
+  const seg = segments[index];
+  if (seg.startMs === null) return null;
+  if (seg.endMs !== null && seg.endMs > seg.startMs) return seg.endMs;
+  const next = segments[index + 1];
+  if (next?.startMs !== null && next?.startMs !== undefined && next.startMs > seg.startMs) {
+    return lineEndMs !== null && lineEndMs > seg.startMs ? Math.min(next.startMs, lineEndMs) : next.startMs;
+  }
+  if (lineEndMs !== null && lineEndMs > seg.startMs) return lineEndMs;
+  return null;
+}
+
+interface WorkingSpan {
+  origIndex: number;
+  start: number;
+  end: number;
+  text: string;
+  seg: LyricsSegment;
+}
+
+// AMLL stops splitting multi-char CJK spans once romanWord is set, which turns phrase-sized TTML
+// spans into one giant word. Split those along Lindera word boundaries weighted by sung mora count.
+function splitSpanByWordBoundaries(
+  span: { index: number; start: number; end: number; text: string },
+  origSeg: LyricsSegment,
+  endMs: number | null,
+  reading: LineReading,
+): WorkingSpan[] {
+  if (
+    origSeg.startMs === null ||
+    endMs === null ||
+    endMs <= origSeg.startMs ||
+    !span.text.trim() ||
+    !HAS_JAPANESE_SCRIPT.test(span.text)
+  ) {
+    return [{ origIndex: span.index, start: span.start, end: span.end, text: span.text, seg: { ...origSeg } }];
+  }
+
+  const rawRanges: Array<{ start: number; end: number }> = [];
+  let rangeStart = span.start;
+  for (let c = span.start + 1; c < span.end; c++) {
+    if (hasRomanizationBoundaryAt(reading.chars, reading.tokens, c)) {
+      rawRanges.push({ start: rangeStart, end: c });
+      rangeStart = c;
+    }
+  }
+  rawRanges.push({ start: rangeStart, end: span.end });
+
+  const surfaceChars = [...span.text];
+  const sliceText = (a: number, b: number) => surfaceChars.slice(a - span.start, b - span.start).join('');
+  const pieces: Array<{ start: number; end: number; text: string }> = [];
+  for (const range of rawRanges) {
+    const text = sliceText(range.start, range.end);
+    if (!text.trim()) {
+      if (pieces.length > 0) {
+        const prev = pieces[pieces.length - 1];
+        prev.end = range.end;
+        prev.text += text;
+      } else {
+        pieces.push({ start: range.start, end: range.end, text });
+      }
+    } else if (pieces.length === 1 && !pieces[0].text.trim()) {
+      pieces[0].end = range.end;
+      pieces[0].text += text;
+    } else {
+      pieces.push({ start: range.start, end: range.end, text });
+    }
+  }
+
+  if (pieces.length <= 1) {
+    return [{ origIndex: span.index, start: span.start, end: span.end, text: span.text, seg: { ...origSeg } }];
+  }
+
+  const weights = pieces.map(p => moraWeight(reading, p.start, p.end, p.text));
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0) || pieces.length;
+  const startMs = origSeg.startMs;
+  const duration = endMs - startMs;
+  let cumWeight = 0;
+  let cursorMs = startMs;
+  const out: WorkingSpan[] = [];
+  for (let p = 0; p < pieces.length; p++) {
+    cumWeight += weights[p];
+    const subStart = cursorMs;
+    const subEnd = p === pieces.length - 1
+      ? endMs
+      : Math.max(subStart, Math.min(endMs, Math.round(startMs + (cumWeight / totalWeight) * duration)));
+    cursorMs = subEnd;
+    out.push({
+      origIndex: span.index,
+      start: pieces[p].start,
+      end: pieces[p].end,
+      text: pieces[p].text,
+      seg: { ...origSeg, text: pieces[p].text, startMs: subStart, endMs: subEnd },
+    });
+  }
+  return out;
+}
+
 export function romanizeJapaneseText(
   text: string,
   tokenizer: LinderaTokenizer,
@@ -529,7 +638,7 @@ export function romanizeJapaneseLine(
     else leadIndices.push(i);
   }
 
-  const updated = line.segments.map(seg => ({ ...seg }));
+  const replacements = new Map<number, LyricsSegment[]>();
 
   const processGroup = (indices: number[]): string | null => {
     const spans: Array<{ index: number; start: number; end: number; text: string }> = [];
@@ -537,9 +646,9 @@ export function romanizeJapaneseLine(
     let offset = 0;
     let combined = '';
     for (const index of indices) {
-      const text = updated[index].text;
+      const text = line.segments[index].text;
       const len = [...text].length;
-      if (updated[index].startMs !== null && text.trim()) wordStarts.add(offset);
+      if (line.segments[index].startMs !== null && text.trim()) wordStarts.add(offset);
       spans.push({ index, start: offset, end: offset + len, text });
       combined += text;
       offset += len;
@@ -550,21 +659,26 @@ export function romanizeJapaneseLine(
     const fullRoman = cleanRomaji(convertKanaRunsToRomaji(buildSpacedKana(reading), toRomaji));
     if (!fullRoman || fullRoman === combined.trim() || LEFTOVER_JP.test(fullRoman)) return null;
 
-    const rawKanas = spans.map(span =>
-      buildKanaWithTokenBoundaries(reading.chars, reading.tokens, span.start, span.end),
+    const working: WorkingSpan[] = [];
+    for (const span of spans) {
+      const endMs = resolveSegmentEndMs(line.segments, span.index, line.endMs);
+      working.push(...splitSpanByWordBoundaries(span, line.segments[span.index], endMs, reading));
+    }
+
+    const rawKanas = working.map(w =>
+      buildKanaWithTokenBoundaries(reading.chars, reading.tokens, w.start, w.end),
     );
 
-    for (let k = 0; k < spans.length; k++) {
-      const span = spans[k];
-      const seg = updated[span.index];
-      if (seg.startMs === null || !span.text.trim()) continue;
-      if (!HAS_JAPANESE_SCRIPT.test(span.text) && !HAS_JAPANESE_SCRIPT.test(rawKanas[k])) continue;
+    for (let k = 0; k < working.length; k++) {
+      const w = working[k];
+      if (w.seg.startMs === null || !w.text.trim()) continue;
+      if (!HAS_JAPANESE_SCRIPT.test(w.text) && !HAS_JAPANESE_SCRIPT.test(rawKanas[k])) continue;
 
       const segKana = rawKanas[k].trim();
       let segRoman: string;
       // If a timed span ends on small っ and the next timed span supplies the geminated consonant,
       // convert both together and strip the next span's romaji so "たっ"+"ち" becomes "tac"+"chi".
-      if (/[っッ]$/.test(segKana) && k + 1 < spans.length) {
+      if (/[っッ]$/.test(segKana) && k + 1 < working.length) {
         const nextKana = rawKanas[k + 1].trim();
         const combinedRomaji = cleanRomaji(convertKanaRunsToRomaji(segKana + nextKana, toRomaji));
         const nextRomaji = cleanRomaji(convertKanaRunsToRomaji(nextKana, toRomaji));
@@ -574,7 +688,13 @@ export function romanizeJapaneseLine(
       } else {
         segRoman = cleanRomaji(convertKanaRunsToRomaji(segKana, toRomaji));
       }
-      if (segRoman && !LEFTOVER_JP.test(segRoman)) seg.roman = segRoman;
+      if (segRoman && !LEFTOVER_JP.test(segRoman)) w.seg.roman = segRoman;
+    }
+
+    for (const w of working) {
+      const bucket = replacements.get(w.origIndex);
+      if (bucket) bucket.push(w.seg);
+      else replacements.set(w.origIndex, [w.seg]);
     }
 
     return fullRoman;
@@ -583,5 +703,6 @@ export function romanizeJapaneseLine(
   const leadRoman = processGroup(leadIndices);
   if (bgIndices.length) processGroup(bgIndices);
   if (!leadRoman) return null;
-  return { ...line, roman: leadRoman, segments: updated };
+  const segments = line.segments.flatMap((seg, i) => replacements.get(i) ?? [{ ...seg }]);
+  return { ...line, roman: leadRoman, segments };
 }

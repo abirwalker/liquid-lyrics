@@ -1981,6 +1981,14 @@ export async function runBoundaryChecks() {
         { surface: 'ハイ', phonologicalSurfaceForm: 'ハイ', reading: 'ハイ', partOfSpeech: '名詞' },
         { surface: 'タッチ', phonologicalSurfaceForm: 'タッチ', reading: 'タッチ', partOfSpeech: '名詞' },
       ],
+      '過ぎるノートの余白に書く': [
+        { surface: '過ぎる', phonologicalSurfaceForm: 'スギル', reading: 'スギル', partOfSpeech: '動詞' },
+        { surface: 'ノート', phonologicalSurfaceForm: 'ノート', reading: 'ノート', partOfSpeech: '名詞' },
+        { surface: 'の', phonologicalSurfaceForm: 'ノ', reading: 'ノ', partOfSpeech: '助詞' },
+        { surface: '余白', phonologicalSurfaceForm: 'ヨハク', reading: 'ヨハク', partOfSpeech: '名詞' },
+        { surface: 'に', phonologicalSurfaceForm: 'ニ', reading: 'ニ', partOfSpeech: '助詞' },
+        { surface: '書く', phonologicalSurfaceForm: 'カク', reading: 'カク', partOfSpeech: '動詞' },
+      ],
       '謎漢字': [
         { surface: '謎漢字', partOfSpeech: '名詞' },
       ],
@@ -2017,8 +2025,35 @@ export async function runBoundaryChecks() {
       ],
     }, mockJpTokenizer, mockToRomaji);
     check(jpWordLine?.roman === 'hai tacchi' &&
-      jpWordLine.segments.map(s => s.roman).join(',') === 'hai,tac,chi,koe ga iu',
+      jpWordLine.segments.map(s => `${s.text}:${s.roman}`).join(',') === 'ハイ:hai,タッ:tac,チ:chi,声:koe,が:ga,言う:iu' &&
+      jpWordLine.segments[0].startMs === 1000 && jpWordLine.segments[0].endMs === 1400 &&
+      jpWordLine.segments[3].role === 'x-bg' && jpWordLine.segments[3].startMs === 2000 &&
+      jpWordLine.segments[3].endMs === 2400 && jpWordLine.segments[5].endMs === 3000,
       'Word-synced Japanese aligns per word, splits sokuon cleanly across spans, and keeps x-bg separate from lead roman');
+
+    const jpPhraseLine = romanizeJapaneseLine({
+      text: '過ぎるノートの余白に書く',
+      timing: 'word',
+      startMs: 1000,
+      endMs: 2300,
+      agent: null,
+      segments: [
+        { text: '過ぎるノートの余白に書く', startMs: 1000, endMs: 2300, role: null },
+      ],
+    }, mockJpTokenizer, mockToRomaji);
+    check(jpPhraseLine?.roman === 'sugiru nooto no yohaku ni kaku' &&
+      jpPhraseLine.segments.map(s => `${s.text}:${s.roman}:${s.startMs}-${s.endMs}`).join(',') ===
+        '過ぎる:sugiru:1000-1300,ノート:nooto:1300-1600,の:no:1600-1700,余白:yohaku:1700-2000,に:ni:2000-2100,書く:kaku:2100-2300',
+      'Multi-word Japanese TTML spans split along Lindera word boundaries with mora-weighted timing');
+
+    const jpPhraseResult: Lyrics = { source: 'binilyrics', instrumental: false, romanization: 'liquid-lyrics', lines: [jpPhraseLine!] };
+    const jpSwapped = convertToAmllLines(jpPhraseResult, { position: 'below', swap: true });
+    const jpAbove = convertToAmllLines(jpPhraseResult, { position: 'above', swap: false });
+    check(jpSwapped[0].words.map(w => `${w.word.trim()}:${w.romanWord}`).join(',') ===
+        'sugiru:過ぎる,nooto:ノート,no:の,yohaku:余白,ni:に,kaku:書く' &&
+      jpAbove[0].words.map(w => `${w.word}:${w.ruby?.[0]?.word ?? ''}`).join(',') ===
+        '過ぎる:sugiru,ノート:nooto,の:no,余白:yohaku,に:ni,書く:kaku',
+      'Split Japanese words keep 1-to-1 alignment in swap and above romanization modes');
 
     // Offline Lindera Cache Storage lifecycle: never auto-downloads, streams progress, falls back, cancels, and removes.
     const cacheEntries = new Map<string, Response>();
