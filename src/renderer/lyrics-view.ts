@@ -1,7 +1,7 @@
 import { DomLyricPlayer, MeshGradientRenderer, LyricLineMouseEvent, LayoutReason, type LyricLine } from '@applemusic-like-lyrics/core';
 import '@applemusic-like-lyrics/core/style.css';
 import './styles.css';
-import type { LyricsResult } from '../types/types';
+import type { LyricsLine, LyricsResult } from '../types/types';
 import { convertToAmllLines, type DisplayLyricLine } from './adapter';
 import { isAutoRomanizeOn, romanizationDisplay, type RomanizationDisplay } from '../storage/romanization-setting';
 import { getSongwriters, isRecord } from '../types/types';
@@ -33,6 +33,23 @@ const SHORT_JUMP_LINES = 3;
 const EMPHASIS_SETTLE_MS = 250;
 
 let syllableEmphasisChecked = false;
+
+function plainLyricLine(line: LyricsLine, romanization: RomanizationDisplay | null): HTMLParagraphElement {
+  const paragraph = document.createElement('p');
+  if (!romanization || !line.roman) {
+    paragraph.textContent = line.text;
+  } else if (romanization.position === 'replace') {
+    paragraph.textContent = line.roman;
+  } else {
+    const [main, sub] = romanization.swap ? [line.roman, line.text] : [line.text, line.roman];
+    const subLine = document.createElement('span');
+    subLine.className = 'll-plain-sub';
+    subLine.textContent = sub;
+    if (romanization.position === 'above') paragraph.append(subLine, main);
+    else paragraph.append(main, subLine);
+  }
+  return paragraph;
+}
 
 // AMLL 0.7 (#632) emphasizes a syllable-split word only when the whole word is 2-7 letters, so long words
 // with a held last syllable ("com·pro·mise") lost their glow. Bring back 0.6's rule, where any qualifying
@@ -654,11 +671,10 @@ export class LyricsView {
       this.statusEl.classList.remove('ll-status-loading');
       this.statusEl.removeAttribute('aria-busy');
       this.statusEl.replaceChildren();
-      this.plainLyrics.replaceChildren(...result.lines.map((line) => {
-        const paragraph = document.createElement('p');
-        paragraph.textContent = line.text;
-        return paragraph;
-      }));
+      const romanization = this.romanizationFor(result);
+      this.lastRomanizationKey = this.romanizationKey(romanization);
+      this.overlay.classList.remove('ll-roman-above');
+      this.plainLyrics.replaceChildren(...result.lines.map(line => plainLyricLine(line, romanization)));
       this.plainLyrics.appendChild(this.makeCredits(result));
       this.plainLyrics.hidden = false;
       this.plainLyrics.scrollTop = 0;

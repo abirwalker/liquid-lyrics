@@ -11,7 +11,7 @@ import { createLinderaStore, LINDERA_WASM_URL, type LinderaToken, type LinderaTo
 import { convertKanaRunsToRomaji, getReading, integerToJapaneseKana, romanizeJapaneseLine, romanizeJapaneseText } from '../src/lyrics/romanize-jp';
 import { convertToAmllLines } from '../src/renderer/adapter';
 import { isValidResult as validLyrics } from '../src/types/types';
-import type { LyricsResult as Lyrics, LyricsProvider } from '../src/types/types';
+import type { LyricsResult as Lyrics, LyricsProvider, LyricsQuery } from '../src/types/types';
 import { fetchLyricsChain, createDefaultChain, fetchLyrics } from '../src/lyrics/chain';
 import { LyricsCache, MemoryCache, IndexedDbStorage, getCacheKeys, normalizeString } from '../src/storage/cache';
 import { setMarkedInstrumental } from '../src/storage/instrumental-marks';
@@ -1330,35 +1330,29 @@ export async function runBoundaryChecks() {
     check((await failingIsrcLookup('3USxtqRwSYz57Ewm6wWRMp')) === undefined,
       'Failed Spotify ISRC metadata lookup resolves to undefined without throwing');
 
-    const silentLogger = { info() {}, error() {} };
     let resolverCalls = 0;
-    const seenIsrcs: Array<string | undefined> = [];
-    const isrcController = createLyricsController(async q => {
-      seenIsrcs.push(q.isrc);
-      return null;
-    }, {
-      logger: silentLogger,
-      resolveIsrc: async () => { resolverCalls++; return 'USUM72308543'; },
-    });
-    await isrcController.onTrackChange({ uri: 'spotify:local:Artist:Album:Local+Song:180', name: 'Local Song', artists: [{ name: 'Artist' }] });
-    await isrcController.onTrackChange({ uri: 'spotify:episode:512ojhOuo1ktJprKbVcKyQ', name: 'Podcast Ep', artists: [{ name: 'Host' }] });
-    check(resolverCalls === 0 && seenIsrcs.every(value => value === undefined),
-      'Local files and podcasts skip Spotify ISRC lookup');
-    await isrcController.onTrackChange({ uri: 'spotify:track:3USxtqRwSYz57Ewm6wWRMp', name: 'Calling', artists: [{ name: 'Metro Boomin' }] });
-    check(resolverCalls === 1 && seenIsrcs.at(-1) === 'USUM72308543',
-      'Track controller attaches resolved ISRC to LyricsQuery before fetching lyrics');
-    isrcController.destroy();
-
-    const failingController = createLyricsController(async q => {
-      seenIsrcs.push(q.isrc);
-      return null;
-    }, {
-      logger: silentLogger,
-      resolveIsrc: async () => { throw new Error('metadata failed'); },
-    });
-    await failingController.onTrackChange({ uri: 'spotify:track:3USxtqRwSYz57Ewm6wWRMp', name: 'Calling', artists: [{ name: 'Metro Boomin' }] });
-    check(seenIsrcs.at(-1) === undefined, 'ISRC lookup failure leaves query without ISRC and still fetches lyrics');
-    failingController.destroy();
+    const countingResolver = async () => { resolverCalls++; return 'USUM72308543'; };
+    const isrcRequests: string[] = [];
+    globalThis.fetch = async input => { isrcRequests.push(String(input)); return new Response(null, { status: 404 }); };
+    const isrcCallingQuery: LyricsQuery = { song: 'Calling', artist: 'Metro Boomin', durationMs: 219000, spotifyId: '3USxtqRwSYz57Ewm6wWRMp' };
+    const wordCache = new LyricsCache();
+    await wordCache.set(isrcCallingQuery, { source: 'lyricsplus', instrumental: false, lines: [{
+      text: 'Hi', timing: 'word', startMs: 0, endMs: 1000, agent: null,
+      segments: [{ text: 'Hi', startMs: 0, endMs: 1000, role: null }],
+    }] });
+    const cachedCalling = await fetchLyrics(isrcCallingQuery, undefined, wordCache, countingResolver);
+    check(cachedCalling?.cached === true && resolverCalls === 0 && isrcRequests.length === 0,
+      'Saved lyrics return without waiting for the Spotify ISRC lookup');
+    await fetchLyrics({ ...isrcCallingQuery, skipCache: true }, undefined, new LyricsCache(), countingResolver);
+    check(resolverCalls === 1 && isrcRequests.some(url => url.includes('isrc=USUM72308543')),
+      'A cache miss resolves the ISRC and passes it to the providers');
+    await fetchLyrics({ song: 'Local Song', artist: 'Artist', skipCache: true }, undefined, new LyricsCache(), countingResolver);
+    check(resolverCalls === 1, 'Tracks without a Spotify ID (local files, podcasts) skip the ISRC lookup');
+    isrcRequests.length = 0;
+    await fetchLyrics({ ...isrcCallingQuery, skipCache: true }, undefined, new LyricsCache(),
+      async () => { throw new Error('metadata failed'); });
+    check(isrcRequests.length > 0 && !isrcRequests.some(url => url.includes('isrc=')),
+      'ISRC lookup failure still fetches lyrics by name');
 
     // Recorded BiniLyrics ?isrc= responses (no live calls)
     const recordedCallingIsrcHit = {
@@ -1781,6 +1775,12 @@ export async function runBoundaryChecks() {
       'Bilingual Korean and Mandarin lyrics detect both languages');
     check(detectRomanizeLanguages(makeLines(['한자 漢字'])).join() === 'ko',
       'A stray Hanja word inside a Korean line does not trigger the Mandarin dictionary');
+    const chineseWithStrayKana = [...Array.from({ length: 9 }, () => '我们一起走'), '我の世界'];
+    check(detectRomanizeLanguages(makeLines(chineseWithStrayKana)).join() === 'zh' &&
+      !needsJapaneseDictionary(makeLines(chineseWithStrayKana)),
+      'One stylistic kana line in a Chinese song keeps Mandarin and does not ask for the Japanese dictionary');
+    check(detectRomanizeLanguages(makeLines(['永遠', '約束', '君の中にある', '夢を見た'])).join() === 'ja',
+      'Japanese lyrics with some kanji-only lines still detect Japanese');
     check(!needsRomanization(makeLines(['보고 싶다'], { romanization: 'apple' })) &&
       !needsRomanization(makeLines(['Hello world'])),
       'Apple-romanized and Latin-only lyrics skip Liquid Lyrics romanization');
@@ -1873,7 +1873,7 @@ export async function runBoundaryChecks() {
     check((await mockRomanize(makeLines(['실패']))) === null,
       'Half-converted lines leaving Hangul behind are rejected instead of shipping broken romanization');
 
-    const romanCtrl = createLyricsController(async q => makeLines([q.song]), { resolveIsrc: () => undefined });
+    const romanCtrl = createLyricsController(async q => makeLines([q.song]));
     await romanCtrl.onTrackChange({ uri: 'spotify:track:1111111111111111111111', name: '좋아해', artists: [{ name: 'Artist' }] });
     const firstQuery = romanCtrl.getState().query!;
     romanCtrl.setSongwriters(firstQuery, ['Writer One']);
@@ -2171,6 +2171,47 @@ export async function runBoundaryChecks() {
     check(store.getState().status === 'not-downloaded' && !cacheEntries.has(LINDERA_WASM_URL) &&
       freedCount === 1 && (await store.loadCachedTokenizer()) === null,
       'Lindera remove deletes cached WASM, frees tokenizer, and resets status to not-downloaded');
+
+    const brokenStore = createLinderaStore({
+      caches: fakeCaches,
+      wasmUrls: ['https://mirror2.invalid/lindera.wasm'],
+      fetch: (async () => new Response(new Uint8Array(20), { status: 200 })) as typeof globalThis.fetch,
+      loadModule: async () => ({
+        default: async () => { throw new Error('invalid wasm'); },
+        TokenizerBuilder: class {},
+      }),
+    });
+    const brokenDownload = await brokenStore.download();
+    check(!brokenDownload && brokenStore.getState().status === 'failed' && !cacheEntries.has(LINDERA_WASM_URL) &&
+      (await brokenStore.refreshStatus()).status === 'not-downloaded',
+      'A downloaded dictionary that fails to build is not cached, so it is never reported as ready');
+
+    const quotaStore = createLinderaStore({
+      caches: { open: async () => ({ ...fakeCache, put: async () => { throw new Error('QuotaExceededError'); } }) as unknown as Cache },
+      wasmUrls: ['https://mirror2.invalid/lindera.wasm'],
+      fetch: (async () => new Response(new Uint8Array(20), { status: 200 })) as typeof globalThis.fetch,
+      loadModule: async () => ({
+        default: async () => {},
+        TokenizerBuilder: class {
+          setMode() {}
+          setDictionary() {}
+          build(): LinderaTokenizer { return { tokenize: mockJpTokenizer.tokenize }; }
+        },
+      }),
+    });
+    check(await quotaStore.download() && quotaStore.getState().status === 'ready' &&
+      (await quotaStore.refreshStatus()).status === 'ready' && (await quotaStore.loadCachedTokenizer()) !== null,
+      'A full storage quota still keeps the downloaded dictionary working for this session');
+
+    let glueBlockedFetches = 0;
+    const glueBlockedStore = createLinderaStore({
+      caches: { open: async () => ({ ...fakeCache, match: async () => undefined }) as unknown as Cache },
+      wasmUrls: ['https://mirror2.invalid/lindera.wasm'],
+      fetch: (async () => { glueBlockedFetches++; return new Response(new Uint8Array(20), { status: 200 }); }) as typeof globalThis.fetch,
+      loadModule: async () => { throw new Error('jsDelivr blocked'); },
+    });
+    check(!(await glueBlockedStore.download()) && glueBlockedFetches === 0 && glueBlockedStore.getState().status === 'failed',
+      'A blocked dictionary loader fails before the 45 MB download starts');
   } finally {
     globalThis.fetch = originalFetch;
     (globalThis as any).Spicetify = originalSpicetify;

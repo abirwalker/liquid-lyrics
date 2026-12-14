@@ -98,9 +98,11 @@ const STORE_NAME = 'lyrics';
 export class IndexedDbStorage {
   private opening: Promise<IDBDatabase | null> | null = null;
 
-  private async getDb(): Promise<IDBDatabase | null> {
+  private async getDb(waitForOpen = false): Promise<IDBDatabase | null> {
     if (typeof indexedDB === 'undefined') return null;
     this.opening ??= this.open();
+    // Yes/no questions and user-requested clears need the real answer, not a skipped cache.
+    if (waitForOpen) return this.opening;
 
     // A cold open can take longer than a lyrics lookup should wait. Skip the cache for
     // this call only; the open keeps running so later calls use the database.
@@ -136,7 +138,7 @@ export class IndexedDbStorage {
   }
 
   async some(test: (entry: CacheEntry) => boolean): Promise<boolean> {
-    const db = await this.getDb();
+    const db = await this.getDb(true);
     if (!db) return false;
 
     return new Promise((resolve) => {
@@ -242,7 +244,7 @@ export class IndexedDbStorage {
   }
 
   async clear(): Promise<void> {
-    const db = await this.getDb();
+    const db = await this.getDb(true);
     if (!db) return;
 
     return new Promise((resolve) => {

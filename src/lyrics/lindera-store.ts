@@ -73,8 +73,20 @@ function concatChunks(chunks: Uint8Array[], totalLength: number): Uint8Array<Arr
 }
 
 export function formatMegabytes(bytes: number): string {
-  const mb = bytes / (1024 * 1024);
-  return `${mb >= 10 ? mb.toFixed(1) : mb.toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function idleState(status: JapaneseDictStatus, error: string | null = null): JapaneseDictState {
+  return { status, loadedBytes: 0, totalBytes: LINDERA_WASM_BYTES, progress: null, sizeBytes: null, error };
+}
+
+function readyState(sizeBytes: number): JapaneseDictState {
+  return { status: 'ready', loadedBytes: sizeBytes, totalBytes: sizeBytes, progress: 1, sizeBytes, error: null };
+}
+
+function cachedSize(response: Response): number {
+  const length = Number(response.headers.get('content-length'));
+  return Number.isFinite(length) && length > 0 ? length : LINDERA_WASM_BYTES;
 }
 
 export function createLinderaStore(deps: LinderaStoreDeps = {}) {
@@ -83,14 +95,7 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
   const loadModule = deps.loadModule ?? defaultLoadModule;
   const wasmUrls = deps.wasmUrls ?? [LINDERA_WASM_URL, LINDERA_WASM_FALLBACK_URL];
 
-  let state: JapaneseDictState = Object.freeze({
-    status: 'unknown',
-    loadedBytes: 0,
-    totalBytes: LINDERA_WASM_BYTES,
-    progress: null,
-    sizeBytes: null,
-    error: null,
-  });
+  let state: JapaneseDictState = Object.freeze(idleState('unknown'));
 
   const listeners = new Set<(next: JapaneseDictState) => void>();
   let tokenizer: LinderaTokenizer | null = null;
@@ -169,29 +174,11 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
     if (downloadPromise) return state;
     const cached = await matchCachedWasm();
     if (cached) {
-      const lenHeader = Number(cached.headers.get('content-length'));
-      const sizeBytes = Number.isFinite(lenHeader) && lenHeader > 0 ? lenHeader : LINDERA_WASM_BYTES;
-      return publish({
-        status: 'ready',
-        loadedBytes: sizeBytes,
-        totalBytes: sizeBytes,
-        progress: 1,
-        sizeBytes,
-        error: null,
-      });
+      return publish(readyState(cachedSize(cached)));
     }
-    if (tokenizer) {
-      try { tokenizer.free?.(); } catch { /* ignore */ }
-      tokenizer = null;
-    }
-    return publish({
-      status: 'not-downloaded',
-      loadedBytes: 0,
-      totalBytes: LINDERA_WASM_BYTES,
-      progress: null,
-      sizeBytes: null,
-      error: null,
-    });
+    // A tokenizer built this session keeps working even when the cache copy couldn't be saved.
+    if (tokenizer) return state;
+    return publish(idleState('not-downloaded'));
   }
 
   async function fetchWasmWithProgress(url: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
@@ -260,17 +247,14 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
     downloadPromise = (async () => {
       const existing = await matchCachedWasm();
       if (existing) {
-        const lenHeader = Number(existing.headers.get('content-length'));
-        const sizeBytes = Number.isFinite(lenHeader) && lenHeader > 0 ? lenHeader : LINDERA_WASM_BYTES;
-        publish({
-          status: 'ready',
-          loadedBytes: sizeBytes,
-          totalBytes: sizeBytes,
-          progress: 1,
-          sizeBytes,
-          error: null,
-        });
+        publish(readyState(cachedSize(existing)));
         return true;
+      }
+
+      // The glue only comes from jsDelivr, so load it first: if it's blocked, a 45 MB download could never build.
+      if (!(await loadLinderaModule())) {
+        publish(idleState('failed', 'Could not load the dictionary loader'));
+        return false;
       }
 
       const abort = new AbortController();
@@ -299,64 +283,39 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
       }
 
       if (abort.signal.aborted) {
-        publish({
-          status: 'not-downloaded',
-          loadedBytes: 0,
-          totalBytes: LINDERA_WASM_BYTES,
-          progress: null,
-          sizeBytes: null,
-          error: null,
-        });
+        publish(idleState('not-downloaded'));
         return false;
       }
 
       if (!bytes) {
         const message = lastError instanceof Error ? lastError.message : 'Download failed';
-        publish({
-          status: 'failed',
-          loadedBytes: 0,
-          totalBytes: LINDERA_WASM_BYTES,
-          progress: null,
-          sizeBytes: null,
-          error: message,
-        });
+        publish(idleState('failed', message));
         return false;
       }
 
       try {
-        const cache = await openCache();
-        if (cache) {
-          const cachedResponse = new Response(bytes, {
-            status: 200,
-            headers: {
-              'Content-Type': 'application/wasm',
-              'Content-Length': String(bytes.byteLength),
-            },
-          });
-          await cache.put(LINDERA_WASM_URL, cachedResponse);
-        }
-        // Build the tokenizer right away so the current song romanizes immediately.
-        tokenizer = await buildTokenizerFromSource(bytes);
-        publish({
-          status: 'ready',
-          loadedBytes: bytes.byteLength,
-          totalBytes: bytes.byteLength,
-          progress: 1,
-          sizeBytes: bytes.byteLength,
-          error: null,
+        const cachedResponse = new Response(bytes, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/wasm',
+            'Content-Length': String(bytes.byteLength),
+          },
         });
+        // Build before caching: a cached file that can't build would report "ready" forever.
+        tokenizer = await buildTokenizerFromSource(bytes);
+        const cache = await openCache();
+        try {
+          if (cache) await cache.put(LINDERA_WASM_URL, cachedResponse);
+        } catch (error) {
+          // A full storage quota only costs the next session a re-download; this session can still romanize.
+          logger.warn('[Liquid Lyrics] Could not cache Japanese dictionary:', error);
+        }
+        publish(readyState(bytes.byteLength));
         return true;
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Initialization failed';
         logger.warn('[Liquid Lyrics] Lindera initialization failed:', error);
-        publish({
-          status: 'failed',
-          loadedBytes: 0,
-          totalBytes: LINDERA_WASM_BYTES,
-          progress: null,
-          sizeBytes: null,
-          error: message,
-        });
+        publish(idleState('failed', message));
         return false;
       }
     })().finally(() => {
@@ -380,30 +339,14 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
       const cached = await matchCachedWasm();
       if (!cached) {
         if (!downloadPromise && state.status === 'unknown') {
-          publish({
-            status: 'not-downloaded',
-            loadedBytes: 0,
-            totalBytes: LINDERA_WASM_BYTES,
-            progress: null,
-            sizeBytes: null,
-            error: null,
-          });
+          publish(idleState('not-downloaded'));
         }
         return null;
       }
       try {
         const built = await buildTokenizerFromSource(cached);
         tokenizer = built;
-        const lenHeader = Number(cached.headers.get('content-length'));
-        const sizeBytes = Number.isFinite(lenHeader) && lenHeader > 0 ? lenHeader : LINDERA_WASM_BYTES;
-        publish({
-          status: 'ready',
-          loadedBytes: sizeBytes,
-          totalBytes: sizeBytes,
-          progress: 1,
-          sizeBytes,
-          error: null,
-        });
+        publish(readyState(cachedSize(cached)));
         return built;
       } catch (error) {
         logger.warn('[Liquid Lyrics] Cached Lindera failed to initialize:', error);
@@ -430,14 +373,7 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
         logger.warn('[Liquid Lyrics] Failed to remove cached Lindera dictionary:', error);
       }
     }
-    publish({
-      status: 'not-downloaded',
-      loadedBytes: 0,
-      totalBytes: LINDERA_WASM_BYTES,
-      progress: null,
-      sizeBytes: null,
-      error: null,
-    });
+    publish(idleState('not-downloaded'));
   }
 
   return {

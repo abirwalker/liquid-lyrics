@@ -10,6 +10,7 @@ import { ProviderUnavailable } from './providers/request';
 import { defaultCache } from '../storage/cache';
 import { isMarkedInstrumental, markedInstrumentalResult } from '../storage/instrumental-marks';
 import { cleanTitle, getPrimaryArtist, createCleanQuery } from './cleaner';
+import { lookupSpotifyIsrc, type IsrcResolver } from '../player/isrc';
 
 export { cleanTitle, getPrimaryArtist, createCleanQuery };
 
@@ -104,9 +105,9 @@ export async function fetchLyrics(
   query: LyricsQuery,
   signal?: AbortSignal,
   cache = defaultCache,
+  resolveIsrc: IsrcResolver = lookupSpotifyIsrc,
 ): Promise<LyricsResult | null> {
   if (!query.probeAll && isMarkedInstrumental(query.spotifyId)) return markedInstrumentalResult();
-  const cleanQ = createCleanQuery(query);
   const { primary, fallback } = createProviderTiers(query);
   const providers = [...primary, ...fallback];
   const probeAll = Boolean(query.probeAll);
@@ -164,6 +165,23 @@ export async function fetchLyrics(
     }
     if (cachedFallback && lyricQuality(cachedFallback) === 2) return { ...cachedFallback, cached: true };
   }
+
+  // Saved lyrics are keyed by track ID, so only a cache miss waits for the ISRC lookup.
+  if (!query.isrc && query.spotifyId) {
+    let isrc: string | undefined;
+    try {
+      const resolved = resolveIsrc(query.spotifyId, signal);
+      isrc = resolved instanceof Promise ? await resolved : resolved;
+    } catch {
+      isrc = undefined;
+    }
+    if (signal?.aborted) return null;
+    if (isrc) {
+      query = { ...query, isrc };
+      logger.info('[Liquid Lyrics] ISRC:', isrc);
+    }
+  }
+  const cleanQ = createCleanQuery(query);
 
   let result = await fetchPreferred(query, 'original');
   if (signal?.aborted) return null;

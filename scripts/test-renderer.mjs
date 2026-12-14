@@ -488,6 +488,12 @@ try {
   assert.equal(await evaluate("document.querySelector('.ll-player').hidden"), true);
   assert.equal(await evaluate("getComputedStyle(document.getElementById('liquid-lyrics-overlay'), '::after').backgroundColor"),
     'rgba(0, 0, 0, 0.65)', 'plain lyric contrast is preserved');
+  await evaluate(`(() => { const result = fixture.fixture('none'); result.romanization = 'apple';
+    result.lines = result.lines.map(line => ({ ...line, roman: 'roman ' + line.text }));
+    fixture.view.setLyrics(result); })()`);
+  assert.equal(await evaluate(`(() => { const lines = [...document.querySelectorAll('.ll-plain-lyrics > p')];
+    return lines.length === 8 && lines.every(p => p.querySelector('.ll-plain-sub')?.textContent === 'roman ' + p.firstChild.textContent); })()`),
+    true, 'plain lyrics show romanization under each original line');
   await evaluate('fixture.view.setLyrics(null)');
   assert.equal(await evaluate("document.querySelector('.ll-credits')"), null, 'no stale credits after clearing lyrics');
   const noLyricsCheck = await evaluate(`(() => {
