@@ -1895,8 +1895,10 @@ export async function runBoundaryChecks() {
     // Step 3 romanization: Japanese rules, word-synced alignment, and Lindera Cache Storage lifecycle.
     check(getReading({ surface: '通り', phonologicalSurfaceForm: 'トーリ', reading: 'トオリ' }) === 'トオリ' &&
       getReading({ surface: '今日', phonologicalSurfaceForm: 'キョー', reading: 'キョウ' }) === 'キョウ' &&
-      getReading({ surface: '映画', phonologicalSurfaceForm: 'エーガ', reading: 'エイガ' }) === 'エイガ',
-      'getReading preserves とおり-type vowels as well as ou/ei long vowels');
+      getReading({ surface: '映画', phonologicalSurfaceForm: 'エーガ', reading: 'エイガ' }) === 'エイガ' &&
+      getReading({ surface: '醜い', phonologicalSurfaceForm: 'ミニキー', reading: 'ミニクイ', orthographicBaseForm: '醜い' }) === 'ミニクイ' &&
+      getReading({ surface: '言い', phonologicalSurfaceForm: 'イー', reading: 'イウ', orthographicBaseForm: '言う' }) === 'イー',
+      'getReading preserves とおり/醜い vowels without overriding inflected okurigana like 言い');
     check(integerToJapaneseKana(1000) === 'せん' && integerToJapaneseKana(5) === 'ご' &&
       integerToJapaneseKana(300) === 'さんびゃく' && integerToJapaneseKana(8000) === 'はっせん',
       'Arabic numbers convert cleanly to Japanese kana readings');
@@ -1915,6 +1917,8 @@ export async function runBoundaryChecks() {
         だ: 'da', ぢ: 'ji', づ: 'zu', で: 'de', ど: 'do',
         な: 'na', に: 'ni', ぬ: 'nu', ね: 'ne', の: 'no',
         は: 'ha', ひ: 'hi', ふ: 'fu', へ: 'he', ほ: 'ho',
+        ば: 'ba', び: 'bi', ぶ: 'bu', べ: 'be', ぼ: 'bo',
+        ぱ: 'pa', ぴ: 'pi', ぷ: 'pu', ぺ: 'pe', ぽ: 'po',
         ま: 'ma', み: 'mi', む: 'mu', め: 'me', も: 'mo',
         や: 'ya', ゆ: 'yu', よ: 'yo',
         ら: 'ra', り: 'ri', る: 'ru', れ: 're', ろ: 'ro',
@@ -1940,10 +1944,22 @@ export async function runBoundaryChecks() {
       return out;
     };
 
-    check(convertKanaRunsToRomaji('Baby catch たっち', mockToRomaji) === 'Baby catch tacchi',
-      'っち becomes cchi on Japanese kana without ever modifying ASCII English words like catch');
+    check(convertKanaRunsToRomaji('Baby catch たっち メディア フェンス パーティー', mockToRomaji) === 'Baby catch tacchi media fensu paatii',
+      'っち becomes cchi and modern katakana digraphs use standard Hepburn without modifying English words');
 
     const jpFixtures: Record<string, LinderaToken[]> = {
+      '私と何食べた': [
+        { surface: '私', phonologicalSurfaceForm: 'ワタクシ', reading: 'ワタクシ', partOfSpeech: '代名詞' },
+        { surface: 'と', phonologicalSurfaceForm: 'ト', reading: 'ト', partOfSpeech: '助詞' },
+        { surface: '何', phonologicalSurfaceForm: 'ナン', reading: 'ナニ', partOfSpeech: '代名詞' },
+        { surface: '食べ', phonologicalSurfaceForm: 'タベ', reading: 'タベル', partOfSpeech: '動詞' },
+        { surface: 'た', phonologicalSurfaceForm: 'タ', reading: 'タ', partOfSpeech: '助動詞' },
+      ],
+      'どっから日々': [
+        { surface: 'どっ', phonologicalSurfaceForm: 'ドッ', reading: 'ドコ', partOfSpeech: '代名詞' },
+        { surface: 'から', phonologicalSurfaceForm: 'カラ', reading: 'カラ', partOfSpeech: '助詞', partOfSpeechSubcategory1: '格助詞' },
+        { surface: '日々', phonologicalSurfaceForm: 'ヒビ', reading: 'ヒビ', partOfSpeech: '名詞' },
+      ],
       '声が言う': [
         { surface: '声', phonologicalSurfaceForm: 'コエ', reading: 'コエ', partOfSpeech: '名詞' },
         { surface: 'が', phonologicalSurfaceForm: 'ガ', reading: 'ガ', partOfSpeech: '助詞' },
@@ -2019,6 +2035,10 @@ export async function runBoundaryChecks() {
       'Japanese rule: conjunction-final は reads as wa');
     check(romanizeJapaneseText('謎漢字', mockJpTokenizer, mockToRomaji) === null,
       'Japanese pipeline rejects lines with leftover unreadable kanji');
+    check(romanizeJapaneseText('私と何食べた', mockJpTokenizer, mockToRomaji) === 'watashi to nani tabeta',
+      'Japanese rules read pronoun 私 as watashi and 何 before a verb as nani');
+    check(romanizeJapaneseText('どっから⽇々', mockJpTokenizer, mockToRomaji) === 'dokkara hibi',
+      'Japanese rules normalize Kangxi radicals and attach trailing sokuon onto the following token');
 
     const jpWordLine = romanizeJapaneseLine({
       text: 'ハイタッチ (声が言う)',

@@ -43,10 +43,21 @@ const OPENING_PUNCTUATION = new Set([
 ]);
 const NANI_FOLLOWERS = new Set(['を', 'も', 'か']);
 const DIGIT_TOKEN = /^[0-9０-９]+$/;
-const HAS_JAPANESE_SCRIPT = /[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff々]/;
+const HAS_JAPANESE_SCRIPT = /[\u2e80-\u2eff\u2f00-\u2fd5\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff々]/;
 const JP_KANA_OR_PUNCT_RUN = /[\u3040-\u30ff\u3000-\u303f\uff01-\uff60ー]+/g;
-const LEFTOVER_JP = /[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff々]/;
+const LEFTOVER_JP = /[\u2e80-\u2eff\u2f00-\u2fd5\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff々]/;
+const CJK_RADICAL = /[\u2e80-\u2eff\u2f00-\u2fd5]/g;
 const SMALL_YOON = /[ゃゅょぁぃぅぇぉャュョァィゥェォ]/g;
+// Standard Hepburn readings for modern kana digraphs where wanakana emits archaic forms (e.g. di->dei, fe->fye).
+const EXTENDED_KANA_ROMAJI: Readonly<Record<string, string>> = {
+  ふぁ: 'fa', ふぃ: 'fi', ふぇ: 'fe', ふぉ: 'fo',
+  てぃ: 'ti', でぃ: 'di', とぅ: 'tu', どぅ: 'du',
+  うぃ: 'wi', うぇ: 'we', うぉ: 'wo',
+  しぇ: 'she', じぇ: 'je', ちぇ: 'che',
+  つぁ: 'tsa', つぃ: 'tsi', つぇ: 'tse', つぉ: 'tso',
+  ゔぁ: 'va', ゔぃ: 'vi', ゔぇ: 've', ゔぉ: 'vo',
+};
+const EXTENDED_KANA_RE = /(っ)?(ふ[ぁぃぇぉ]|[てで]ぃ|[とど]ぅ|う[ぃぇぉ]|[しじち]ぇ|つ[ぁぃぇぉ]|ゔ[ぁぃぇぉ])/g;
 
 const VOWEL_OF: Record<string, string> = {
   ぁ: 'あ', あ: 'あ', か: 'あ', が: 'あ', さ: 'あ', ざ: 'あ', た: 'あ', だ: 'あ',
@@ -127,8 +138,16 @@ export function getReading(token: LinderaToken): string | null {
   if (!usable(pron)) return usable(lex) ? lex! : null;
   const p = [...pron!];
   const l = usable(lex) ? [...lex!] : [];
-  if (l.length === p.length && p.every((c, i) => c === l[i] || (c === 'ー' && VOWEL_KATAKANA.includes(l[i])))) {
-    return lex!;
+  // Never substitute the dictionary lemma reading when inflected okurigana differs (e.g. 言い vs 言う).
+  const lastSurface = [...(token.surface ?? '')].at(-1) ?? '';
+  const lexMatchesOkurigana = !isHiragana(lastSurface) || (l.length > 0 && toHiragana(l.at(-1)!) === lastSurface);
+  if (l.length === p.length && lexMatchesOkurigana) {
+    const vowelMatch = p.every((c, i) => c === l[i] || (c === 'ー' && VOWEL_KATAKANA.includes(l[i])));
+    // Uninflected -kui i-adjectives (e.g. 醜い) pronounce クイ colloquially as キー in UniDic.
+    const kuiMatch = token.surface === getBaseForm(token) && p.length >= 2 &&
+      p.at(-2) === 'キ' && p.at(-1) === 'ー' && l.at(-2) === 'ク' && l.at(-1) === 'イ' &&
+      p.slice(0, -2).every((c, i) => c === l[i]);
+    if (vowelMatch || kuiMatch) return lex!;
   }
   return spellLongVowels(pron!);
 }
@@ -301,6 +320,8 @@ export function classifyTokenRelationship(
   if (prev.pos === '接頭辞') return 'prefix';
   if (prev.pos === '補助記号' && OPENING_PUNCTUATION.has(prev.text)) return 'prefix';
   if (curr.pos === '補助記号') return 'suffix';
+  // A trailing sokuon geminates onto the following token (e.g. どっ + から -> dokkara).
+  if (prev.text.endsWith('っ') || prev.text.endsWith('ッ')) return 'prefix';
   if (curr.pos === '接尾辞' || curr.posDetail1 === '接尾') return 'suffix';
   if (curr.pos === '助動詞' && INFLECTABLE_POS.has(prev.pos ?? '')) return 'inflection';
 
@@ -376,10 +397,25 @@ export function buildSpacedKana(reading: LineReading): string {
   return buildKanaWithTokenBoundaries(reading.chars, reading.tokens, 0, reading.chars.length);
 }
 
+/** Normalizes Kangxi/CJK radical codepoints (e.g. ⽇ -> 日) 1-to-1 so Lindera recognizes them. */
+function normalizeCjkRadicals(text: string): string {
+  if (!CJK_RADICAL.test(text)) return text;
+  return text.replace(CJK_RADICAL, ch => {
+    const normalized = ch.normalize('NFKC');
+    return [...normalized].length === 1 ? normalized : ch;
+  });
+}
+
 /** Converts kana/JP-punctuation runs via wanakana while leaving ASCII English words untouched. */
 export function convertKanaRunsToRomaji(text: string, toRomaji: KanaToRomajiFn): string {
   return text.replace(JP_KANA_OR_PUNCT_RUN, run => {
-    const expanded = expandProlongedMark(run);
+    const expanded = expandProlongedMark(toHiragana(run)).replace(
+      EXTENDED_KANA_RE,
+      (_, sokuon: string | undefined, pair: string) => {
+        const rom = EXTENDED_KANA_ROMAJI[pair] ?? pair;
+        return (sokuon ? rom[0] : '') + rom;
+      },
+    );
     // Modern Hepburn/Apple style writes っち/っちゃ/っちゅ/っちょ as cch rather than tch.
     return toRomaji(expanded).replace(/tch/g, 'cch');
   });
@@ -403,10 +439,10 @@ function findSurfaceInChars(fullChars: string[], surfChars: string[], from: numb
 export function tokenizeJapaneseLine(
   fullText: string,
   tokenizer: LinderaTokenizer,
-  providerWordStarts?: ReadonlySet<number>,
 ): LineReading {
-  const fullChars = [...fullText];
-  const tokens = tokenizer.tokenize(fullText);
+  const normalizedText = normalizeCjkRadicals(fullText);
+  const fullChars = [...normalizedText];
+  const tokens = tokenizer.tokenize(normalizedText);
   const chars: LineCharReading[] = [];
   const outTokens: TokenReading[] = [];
   let surfaceOffset = 0;
@@ -475,31 +511,23 @@ export function tokenizeJapaneseLine(
       }
     }
 
-    if (providerWordStarts?.has(surfaceOffset) && (tok.partOfSpeech ?? '') === '接尾辞') {
-      const isolated = tokenizer.tokenize(surface);
-      if (
-        isolated.length === 1 &&
-        isolated[0].surface === surface &&
-        (isolated[0].partOfSpeech ?? '') !== '接尾辞' &&
-        getReading(isolated[0])
-      ) {
-        tok = isolated[0];
-      }
-    }
-
     const rawReading = getReading(tok);
     const pos = tok.partOfSpeech ?? '';
     const posDetail1 = tok.partOfSpeechSubcategory1 ?? '';
     const baseForm = getBaseForm(tok);
     const nextSurface = tokens[i + 1]?.surface ?? '';
+    const nextPos = tokens[i + 1]?.partOfSpeech ?? '';
 
     let resolvedKana: string;
     const hasKanji = rawSurfChars.some(isKanji);
     if (!hasKanji) {
       resolvedKana = toHiragana(surface);
+    } else if (surface === '私' && pos === '代名詞') {
+      // UniDic emits formal ワタクシ for the pronoun 私; modern Japanese songs use わたし.
+      resolvedKana = 'わたし';
     } else if (surface === '言う' && baseForm === '言う') {
       resolvedKana = 'いう';
-    } else if (surface === '何' && rawReading === 'ナン' && NANI_FOLLOWERS.has(nextSurface)) {
+    } else if (surface === '何' && rawReading === 'ナン' && (NANI_FOLLOWERS.has(nextSurface) || nextPos === '動詞')) {
       resolvedKana = 'なに';
     } else if (rawReading) {
       resolvedKana = toHiragana(rawReading);
@@ -646,10 +674,9 @@ export function romanizeJapaneseText(
   text: string,
   tokenizer: LinderaTokenizer,
   toRomaji: KanaToRomajiFn,
-  providerWordStarts?: ReadonlySet<number>,
 ): string | null {
   if (!HAS_JAPANESE_SCRIPT.test(text)) return null;
-  const reading = tokenizeJapaneseLine(text, tokenizer, providerWordStarts);
+  const reading = tokenizeJapaneseLine(text, tokenizer);
   const spacedKana = buildSpacedKana(reading);
   const converted = cleanRomaji(convertKanaRunsToRomaji(spacedKana, toRomaji));
   // Never emit a half-converted line with Japanese characters left behind.
@@ -682,20 +709,18 @@ export function romanizeJapaneseLine(
 
   const processGroup = (indices: number[]): string | null => {
     const spans: Array<{ index: number; start: number; end: number; text: string }> = [];
-    const wordStarts = new Set<number>();
     let offset = 0;
     let combined = '';
     for (const index of indices) {
       const text = line.segments[index].text;
       const len = [...text].length;
-      if (line.segments[index].startMs !== null && text.trim()) wordStarts.add(offset);
       spans.push({ index, start: offset, end: offset + len, text });
       combined += text;
       offset += len;
     }
     if (!HAS_JAPANESE_SCRIPT.test(combined)) return null;
 
-    const reading = tokenizeJapaneseLine(combined, tokenizer, wordStarts);
+    const reading = tokenizeJapaneseLine(combined, tokenizer);
     const fullRoman = cleanRomaji(convertKanaRunsToRomaji(buildSpacedKana(reading), toRomaji));
     if (!fullRoman || fullRoman === combined.trim() || LEFTOVER_JP.test(fullRoman)) return null;
 
