@@ -1781,6 +1781,12 @@ export async function runBoundaryChecks() {
       'Bilingual Korean and Mandarin lyrics detect both languages');
     check(detectRomanizeLanguages(makeLines(['한자 漢字'])).join() === 'ko',
       'A stray Hanja word inside a Korean line does not trigger the Mandarin dictionary');
+    const chineseWithStrayKana = [...Array.from({ length: 9 }, () => '我们一起走'), '我の世界'];
+    check(detectRomanizeLanguages(makeLines(chineseWithStrayKana)).join() === 'zh' &&
+      !needsJapaneseDictionary(makeLines(chineseWithStrayKana)),
+      'One stylistic kana line in a Chinese song keeps Mandarin and does not ask for the Japanese dictionary');
+    check(detectRomanizeLanguages(makeLines(['永遠', '約束', '君の中にある', '夢を見た'])).join() === 'ja',
+      'Japanese lyrics with some kanji-only lines still detect Japanese');
     check(!needsRomanization(makeLines(['보고 싶다'], { romanization: 'apple' })) &&
       !needsRomanization(makeLines(['Hello world'])),
       'Apple-romanized and Latin-only lyrics skip Liquid Lyrics romanization');
@@ -2171,6 +2177,37 @@ export async function runBoundaryChecks() {
     check(store.getState().status === 'not-downloaded' && !cacheEntries.has(LINDERA_WASM_URL) &&
       freedCount === 1 && (await store.loadCachedTokenizer()) === null,
       'Lindera remove deletes cached WASM, frees tokenizer, and resets status to not-downloaded');
+
+    const brokenStore = createLinderaStore({
+      caches: fakeCaches,
+      wasmUrls: ['https://mirror2.invalid/lindera.wasm'],
+      fetch: (async () => new Response(new Uint8Array(20), { status: 200 })) as typeof globalThis.fetch,
+      loadModule: async () => ({
+        default: async () => { throw new Error('invalid wasm'); },
+        TokenizerBuilder: class {},
+      }),
+    });
+    const brokenDownload = await brokenStore.download();
+    check(!brokenDownload && brokenStore.getState().status === 'failed' && !cacheEntries.has(LINDERA_WASM_URL) &&
+      (await brokenStore.refreshStatus()).status === 'not-downloaded',
+      'A downloaded dictionary that fails to build is not cached, so it is never reported as ready');
+
+    const quotaStore = createLinderaStore({
+      caches: { open: async () => ({ ...fakeCache, put: async () => { throw new Error('QuotaExceededError'); } }) as unknown as Cache },
+      wasmUrls: ['https://mirror2.invalid/lindera.wasm'],
+      fetch: (async () => new Response(new Uint8Array(20), { status: 200 })) as typeof globalThis.fetch,
+      loadModule: async () => ({
+        default: async () => {},
+        TokenizerBuilder: class {
+          setMode() {}
+          setDictionary() {}
+          build(): LinderaTokenizer { return { tokenize: mockJpTokenizer.tokenize }; }
+        },
+      }),
+    });
+    check(await quotaStore.download() && quotaStore.getState().status === 'ready' &&
+      (await quotaStore.refreshStatus()).status === 'ready' && (await quotaStore.loadCachedTokenizer()) !== null,
+      'A full storage quota still keeps the downloaded dictionary working for this session');
   } finally {
     globalThis.fetch = originalFetch;
     (globalThis as any).Spicetify = originalSpicetify;

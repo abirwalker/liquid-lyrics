@@ -221,7 +221,10 @@ export function detectRomanizeLanguages(result: LyricsResult | null): RomanizeLa
   const hasKana = texts.some(text => KANA.test(text));
   const hasHan = texts.some(text => HAN.test(text));
   const langTag = result.lang?.trim().toLowerCase() ?? '';
-  const isJapanese = hasKana || langTag === 'ja' || langTag.startsWith('ja-');
+  // A stylistic の in a few lines of a Chinese song must not switch the whole track to Japanese.
+  const cjkLines = texts.filter(text => HAN.test(text) || KANA.test(text)).length;
+  const kanaLines = texts.filter(text => KANA.test(text)).length;
+  const isJapanese = (hasKana && kanaLines >= cjkLines * 0.2) || langTag === 'ja' || langTag.startsWith('ja-');
 
   const languages: RomanizeLanguage[] = [];
   if (isJapanese && (hasKana || hasHan)) languages.push('ja');

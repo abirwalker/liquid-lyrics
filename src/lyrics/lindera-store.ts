@@ -73,8 +73,7 @@ function concatChunks(chunks: Uint8Array[], totalLength: number): Uint8Array<Arr
 }
 
 export function formatMegabytes(bytes: number): string {
-  const mb = bytes / (1024 * 1024);
-  return `${mb >= 10 ? mb.toFixed(1) : mb.toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function createLinderaStore(deps: LinderaStoreDeps = {}) {
@@ -180,10 +179,8 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
         error: null,
       });
     }
-    if (tokenizer) {
-      try { tokenizer.free?.(); } catch { /* ignore */ }
-      tokenizer = null;
-    }
+    // A tokenizer built this session keeps working even when the cache copy couldn't be saved.
+    if (tokenizer) return state;
     return publish({
       status: 'not-downloaded',
       loadedBytes: 0,
@@ -324,19 +321,22 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
       }
 
       try {
-        const cache = await openCache();
-        if (cache) {
-          const cachedResponse = new Response(bytes, {
-            status: 200,
-            headers: {
-              'Content-Type': 'application/wasm',
-              'Content-Length': String(bytes.byteLength),
-            },
-          });
-          await cache.put(LINDERA_WASM_URL, cachedResponse);
-        }
-        // Build the tokenizer right away so the current song romanizes immediately.
+        const cachedResponse = new Response(bytes, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/wasm',
+            'Content-Length': String(bytes.byteLength),
+          },
+        });
+        // Build before caching: a cached file that can't build would report "ready" forever.
         tokenizer = await buildTokenizerFromSource(bytes);
+        const cache = await openCache();
+        try {
+          if (cache) await cache.put(LINDERA_WASM_URL, cachedResponse);
+        } catch (error) {
+          // A full storage quota only costs the next session a re-download; this session can still romanize.
+          logger.warn('[Liquid Lyrics] Could not cache Japanese dictionary:', error);
+        }
         publish({
           status: 'ready',
           loadedBytes: bytes.byteLength,
