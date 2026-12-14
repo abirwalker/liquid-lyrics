@@ -34,9 +34,6 @@ const EMPHASIS_SETTLE_MS = 250;
 
 let syllableEmphasisChecked = false;
 
-// AMLL 0.7 (#632) emphasizes a syllable-split word only when the whole word is 2-7 letters, so long words
-// with a held last syllable ("com·pro·mise") lost their glow. Bring back 0.6's rule, where any qualifying
-// syllable counts; the animation itself stays 0.7's. Remove if AMLL makes this configurable.
 function plainLyricLine(line: LyricsLine, romanization: RomanizationDisplay | null): HTMLParagraphElement {
   const paragraph = document.createElement('p');
   if (!romanization || !line.roman) {
@@ -54,6 +51,9 @@ function plainLyricLine(line: LyricsLine, romanization: RomanizationDisplay | nu
   return paragraph;
 }
 
+// AMLL 0.7 (#632) emphasizes a syllable-split word only when the whole word is 2-7 letters, so long words
+// with a held last syllable ("com·pro·mise") lost their glow. Bring back 0.6's rule, where any qualifying
+// syllable counts; the animation itself stays 0.7's. Remove if AMLL makes this configurable.
 function restoreSyllableEmphasis(lineClass: any): boolean {
   const base = Object.getPrototypeOf(lineClass);
   const buildWord = lineClass?.prototype?.buildWord;
