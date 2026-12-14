@@ -148,6 +148,16 @@ export function createLyricsController(
       ...(state.result.songwriters ? { songwriters: state.result.songwriters } : {}) } });
   }
 
+  function clearRomanization() {
+    if (!state.result || state.result.romanization !== 'liquid-lyrics') return;
+    const { romanization: _r, ...rest } = state.result;
+    const lines = rest.lines.map(({ roman: _lineRoman, ...line }) => ({
+      ...line,
+      segments: line.segments.map(({ roman: _segRoman, ...segment }) => segment),
+    }));
+    publish({ ...state, result: { ...rest, lines } });
+  }
+
   // After the timed retries run out, coming back online still retries once more.
   function scheduleRetry(item: unknown, options: LoadOptions) {
     const attempt = options.attempt ?? 0;
@@ -292,6 +302,7 @@ export function createLyricsController(
     subscribe,
     setSongwriters,
     setRomanization,
+    clearRomanization,
   };
 }
 

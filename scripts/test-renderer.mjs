@@ -1422,6 +1422,12 @@ try {
   })()`);
   assert.equal(await evaluate("document.querySelector('.FmKaba_lyricLine:has(.FmKaba_lyricMainLine)') === window.__appleBeforeAutoToggle && document.querySelector('.ll-credits')?.textContent.includes('Romanization by Apple Music')"),
     true, 'toggling Liquid Lyrics romanizer leaves Apple Music romanization untouched without rebuilding');
+  await until("[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Japanese dictionary')?.querySelector('.ll-settings-action')?.textContent === 'Download'");
+  assert.equal(await evaluate("![...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Japanese dictionary').hidden"),
+    true, 'Japanese dictionary row is visible with Download button when Liquid Lyrics romanizer is on');
+  await evaluate(`[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Liquid Lyrics romanizer').querySelector('.ll-settings-switch').click()`);
+  assert.equal(await evaluate("[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Japanese dictionary').hidden"),
+    true, 'Japanese dictionary row hides when Liquid Lyrics romanizer is off and no dictionary is stored');
   await evaluate(`(() => {
     delete window.__romanCheckLine;
     delete window.__romanCheckGroup;

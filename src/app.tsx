@@ -2,15 +2,17 @@ import { isDev, logger } from './utils/logger';
 import { claimInstance, legacyCopyLoaded, originOf, ownSource, releaseInstance, watchForLegacyCopy, type Instance } from './utils/instance';
 import { checkCopies, findManualCopies, isMarkedClean, showManualCopies, showNotice, type CopyReport } from './utils/duplicates';
 import { fetchLyrics } from './lyrics/chain';
-import { needsRomanization, romanizeLyrics } from './lyrics/romanize';
+import { linderaStore } from './lyrics/lindera-store';
+import { detectRomanizeLanguages, needsJapaneseDictionary, needsRomanization, romanizeLyrics } from './lyrics/romanize';
 import { createLyricsController, initPlayerListener } from './player/listener';
 import { fetchSpotifySongwriters } from './player/credits';
 import { LyricsView } from './renderer/lyrics-view';
 import { MARKED_INSTRUMENTAL_SOURCE, setMarkedInstrumental } from './storage/instrumental-marks';
-import { isAutoRomanizeOn, isRomanizationOn } from './storage/romanization-setting';
+import { isAutoRomanizeOn, isJapaneseDictPromptDeclined, isRomanizationOn } from './storage/romanization-setting';
 import { needsUpdateNotice, usedBefore } from './storage/seen-version';
 import { defaultCache } from './storage/cache';
 import { showUpdateNotice } from './renderer/update-notice';
+import { closeJapaneseDictPrompt, showJapaneseDictPrompt } from './renderer/japanese-dict-prompt';
 import { SETTINGS_ICON, closeSettings, openSettings } from './renderer/settings-panel';
 import { addProfileMenuItem } from './renderer/profile-menu';
 import type { LyricsQuery, LyricsResult } from './types/types';
@@ -147,6 +149,7 @@ async function main() {
   const lyricsView = new LyricsView({ onClose: closeLyrics, onVisibilityChange: updateButtonState, onOpenSettings: openSettingsPanel });
   teardown.push(() => lyricsView.dispose());
 
+  let onLyricsViewShown: (() => void) | null = null;
   function updateButtonState(isActive: boolean) {
     if (playbarBtn) {
       playbarBtn.active = isActive;
@@ -155,6 +158,7 @@ async function main() {
       toggleElement.classList.toggle('active', isActive);
       toggleElement.setAttribute('aria-pressed', String(isActive));
     }
+    if (isActive) onLyricsViewShown?.();
   }
 
   const openLyrics = () => {
@@ -319,13 +323,55 @@ async function main() {
     if (!result || !query || result.instrumental || result.romanization ||
         !isRomanizationOn() || !isAutoRomanizeOn()) return;
     if (romanizingQuery === query || !needsRomanization(result)) return;
-    romanizingQuery = query;
-    void romanizeLyrics(result).then(romanized => {
-      if (romanized && isRomanizationOn() && isAutoRomanizeOn()) controller.setRomanization(query, romanized);
-    }).finally(() => {
-      if (romanizingQuery === query) romanizingQuery = null;
-    });
+
+    const run = async () => {
+      if (needsJapaneseDictionary(result)) {
+        if (linderaStore.getState().status === 'unknown') {
+          await linderaStore.refreshStatus();
+          if (controller.getState().query !== query) return;
+        }
+        const jpStatus = linderaStore.getState().status;
+        if (jpStatus === 'not-downloaded') {
+          // Ask before downloading the ~45 MB Japanese dictionary, only while the lyrics view is open.
+          if (!isJapaneseDictPromptDeclined() && lyricsView.getIsVisible()) {
+            showJapaneseDictPrompt({
+              onReady: () => {
+                const current = controller.getState();
+                maybeRomanize(current.result, current.query);
+              },
+            });
+          }
+          // Skip calling romanizeLyrics if Japanese is the only language needed.
+          if (detectRomanizeLanguages(result).every(lang => lang === 'ja')) return;
+        } else if (jpStatus !== 'ready' && detectRomanizeLanguages(result).every(lang => lang === 'ja')) {
+          return;
+        }
+      }
+
+      if (romanizingQuery === query) return;
+      romanizingQuery = query;
+      try {
+        const romanized = await romanizeLyrics(result);
+        if (romanized && isRomanizationOn() && isAutoRomanizeOn()) controller.setRomanization(query, romanized);
+      } finally {
+        if (romanizingQuery === query) romanizingQuery = null;
+      }
+    };
+
+    void run();
   }
+
+  // If a Japanese dictionary download finishes in the background (e.g. started from Settings or hidden prompt),
+  // immediately romanize the currently playing Japanese song.
+  let prevDictStatus = linderaStore.getState().status;
+  teardown.push(linderaStore.subscribe(next => {
+    const becameReady = next.status === 'ready' && prevDictStatus !== 'ready';
+    prevDictStatus = next.status;
+    if (becameReady) {
+      const current = controller.getState();
+      maybeRomanize(current.result, current.query);
+    }
+  }));
 
   const controller = createLyricsController(fetchLyrics, {
     onLyricsLoaded: (result, query) => {
@@ -334,6 +380,10 @@ async function main() {
       void fetchSpotifySongwriters(query.spotifyId).then(songwriters => controller.setSongwriters(query, songwriters));
     },
   });
+  onLyricsViewShown = () => {
+    const current = controller.getState();
+    maybeRomanize(current.result, current.query);
+  };
 
   let displayedItem: unknown = null;
   let displayedResult: LyricsResult | null = null;
@@ -387,9 +437,18 @@ async function main() {
         const { result, query } = controller.getState();
         maybeRomanize(result, query);
       },
+      onJapaneseDictRemoved: () => {
+        const { result } = controller.getState();
+        if (result?.romanization === 'liquid-lyrics' &&
+            (result.lang?.toLowerCase().startsWith('ja') ||
+             result.lines.some(line => /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(line.text)))) {
+          controller.clearRomanization();
+        }
+      },
     });
   }
   teardown.push(closeSettings);
+  teardown.push(closeJapaneseDictPrompt);
   teardown.push(addProfileMenuItem('Liquid Lyrics settings', SETTINGS_ICON, openSettingsPanel));
 
   teardown.push(initPlayerListener(controller, spicetify));

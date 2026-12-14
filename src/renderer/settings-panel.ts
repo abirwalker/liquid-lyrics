@@ -1,9 +1,10 @@
 import { defaultCache } from '../storage/cache';
 import { clearMarkedInstrumental, countMarkedInstrumental, isMarkedInstrumental } from '../storage/instrumental-marks';
 import { enableLLDebug, isDebugLogging } from '../utils/logger';
+import { formatMegabytes, LINDERA_WASM_BYTES, linderaStore, type JapaneseDictState } from '../lyrics/lindera-store';
 import {
   isAutoRomanizeOn, isRomanizationOn, isRomanizationSwapped, romanizationPosition,
-  setAutoRomanizeOn, setRomanizationOn, setRomanizationPosition, setRomanizationSwapped,
+  setAutoRomanizeOn, setJapaneseDictPromptDeclined, setRomanizationOn, setRomanizationPosition, setRomanizationSwapped,
 } from '../storage/romanization-setting';
 import { LiveGlass } from './live-glass';
 import { mountSheet } from './sheet-host';
@@ -23,6 +24,8 @@ export interface SettingsActions {
   showWhatsNew(): void;
   /** Shows the current lyrics again with the new romanization setting. */
   applyRomanization(): void;
+  /** Clears in-memory auto-romanization when the local Japanese dictionary is removed. */
+  onJapaneseDictRemoved?(): void;
 }
 
 let current: { sheet: HTMLElement; close: () => void } | null = null;
@@ -137,7 +140,7 @@ function switchControl(isOn: () => boolean, setOn: (on: boolean) => void): HTMLB
   return toggle;
 }
 
-function romanizationRows(actions: SettingsActions): HTMLElement[] {
+function romanizationRows(actions: SettingsActions, onCleanup: (fn: () => void) => void): HTMLElement[] {
   const positions = document.createElement('div');
   positions.className = 'll-settings-segmented';
   positions.setAttribute('role', 'group');
@@ -160,6 +163,7 @@ function romanizationRows(actions: SettingsActions): HTMLElement[] {
   });
   const auto = switchControl(isAutoRomanizeOn, on => {
     setAutoRomanizeOn(on);
+    sync();
     actions.applyRomanization();
   });
   const toggle = switchControl(isRomanizationOn, on => {
@@ -172,6 +176,83 @@ function romanizationRows(actions: SettingsActions): HTMLElement[] {
   const autoRow = settingRow('Liquid Lyrics romanizer',
     'Generates romanization for songs without an official one. May be less accurate than official sources, especially for harder languages like Japanese. Better than nothing, right? ;]', auto);
   autoRow.row.classList.add('ll-settings-subrow');
+
+  const jpAction = actionButton('Download');
+  const jpRow = settingRow('Japanese dictionary', '', jpAction);
+  jpRow.row.classList.add('ll-settings-subrow');
+  const jpProgress = document.createElement('div');
+  jpProgress.className = 'll-progress ll-settings-progress';
+  jpProgress.setAttribute('role', 'progressbar');
+  jpProgress.setAttribute('aria-valuemin', '0');
+  jpProgress.setAttribute('aria-valuemax', '100');
+  jpProgress.hidden = true;
+  const jpProgressFill = document.createElement('div');
+  jpProgressFill.className = 'll-progress-fill';
+  jpProgress.append(jpProgressFill);
+  jpRow.row.querySelector('.ll-settings-text')?.append(jpProgress);
+
+  const approxMb = formatMegabytes(LINDERA_WASM_BYTES);
+  let jpState: JapaneseDictState = linderaStore.getState();
+  let justRemoved = false;
+
+  jpAction.addEventListener('click', async () => {
+    if (jpState.status === 'downloading') {
+      linderaStore.cancelDownload();
+      return;
+    }
+    if (jpState.status === 'ready') {
+      jpAction.disabled = true;
+      justRemoved = true;
+      await linderaStore.remove();
+      actions.onJapaneseDictRemoved?.();
+      return;
+    }
+    justRemoved = false;
+    setJapaneseDictPromptDeclined(false);
+    const ok = await linderaStore.download();
+    if (ok) actions.applyRomanization();
+  });
+
+  function renderJpDict(state: JapaneseDictState) {
+    jpState = state;
+    if (state.status === 'unknown') {
+      jpAction.textContent = 'Checking…';
+      jpAction.disabled = true;
+      jpProgress.hidden = true;
+      jpRow.note.textContent = `Checking local Japanese dictionary (${approxMb})…`;
+    } else if (state.status === 'downloading') {
+      const pct = Math.round((state.progress ?? 0) * 100);
+      jpAction.textContent = 'Cancel';
+      jpAction.disabled = false;
+      jpProgress.hidden = false;
+      jpProgress.setAttribute('aria-valuenow', String(pct));
+      jpProgressFill.style.width = `${pct}%`;
+      jpRow.note.textContent = `Downloading… ${pct}% (${formatMegabytes(state.loadedBytes)} / ${formatMegabytes(state.totalBytes)})`;
+    } else if (state.status === 'ready') {
+      justRemoved = false;
+      jpAction.textContent = 'Remove';
+      jpAction.disabled = false;
+      jpProgress.hidden = true;
+      jpProgressFill.style.width = '100%';
+      jpRow.note.textContent = `Downloaded (${formatMegabytes(state.sizeBytes ?? LINDERA_WASM_BYTES)}). Saved locally for Japanese lyrics.`;
+    } else if (state.status === 'failed') {
+      jpAction.textContent = 'Retry';
+      jpAction.disabled = false;
+      jpProgress.hidden = true;
+      jpProgressFill.style.width = '0%';
+      jpRow.note.textContent = 'Download failed. Check your connection and try again.';
+    } else {
+      jpAction.textContent = 'Download';
+      jpAction.disabled = false;
+      jpProgress.hidden = true;
+      jpProgressFill.style.width = '0%';
+      jpRow.note.textContent = justRemoved
+        ? `Removed. You can download it again anytime (${approxMb}).`
+        : `Offline dictionary for Japanese songs without official romanization (${approxMb}, saved locally).`;
+    }
+    sync();
+  }
+
   const place = settingRow('Position', 'Where the romanization goes: under or over each word, or in place of the original lyrics.', positions);
   const main = settingRow('Romanization as main lyrics', '', swap);
   main.row.classList.add('ll-settings-subrow');
@@ -179,13 +260,19 @@ function romanizationRows(actions: SettingsActions): HTMLElement[] {
   function sync() {
     const position = romanizationPosition();
     for (const option of options) option.button.setAttribute('aria-pressed', String(position === option.position));
-    autoRow.row.hidden = !isRomanizationOn();
-    place.row.hidden = !isRomanizationOn();
+    const romOn = isRomanizationOn();
+    autoRow.row.hidden = !romOn;
+    // Keep the Japanese dictionary row visible if already downloaded or downloading so it can always be removed/cancelled.
+    const hasLocalDict = jpState.status === 'ready' || jpState.status === 'downloading';
+    jpRow.row.hidden = !(romOn && isAutoRomanizeOn()) && !hasLocalDict;
+    place.row.hidden = !romOn;
     main.row.hidden = place.row.hidden || position === 'replace';
     main.note.textContent = `The romanization shows full size, with the original lyrics small ${position === 'above' ? 'over' : 'under'} each word.`;
   }
+  onCleanup(linderaStore.subscribe(renderJpDict));
+  void linderaStore.refreshStatus();
   sync();
-  return [show.row, autoRow.row, place.row, main.row];
+  return [show.row, autoRow.row, jpRow.row, place.row, main.row];
 }
 
 function debugRow(): HTMLElement {
@@ -236,11 +323,12 @@ export function openSettings(actions: SettingsActions): void {
     dismiss();
     actions.showWhatsNew();
   });
+  const cleanups: Array<() => void> = [];
   const body = document.createElement('div');
   body.className = 'll-settings-body';
   body.append(
     group('Lyrics', savedLyricsRow(actions), instrumentalRow(actions)),
-    group('Romanization', ...romanizationRows(actions)),
+    group('Romanization', ...romanizationRows(actions, fn => cleanups.push(fn))),
     group('About',
       settingRow("What's new", `Changes in version ${actions.version}`, whatsNew).row,
       debugRow()),
@@ -287,6 +375,7 @@ export function openSettings(actions: SettingsActions): void {
   function dismiss() {
     if (current?.sheet !== sheet) return;
     current = null;
+    for (const stop of cleanups.splice(0)) stop();
     glass.dispose();
     document.removeEventListener('keydown', onKey, true);
     unmount();
