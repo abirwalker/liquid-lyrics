@@ -1,21 +1,38 @@
 import type { LyricsLine, LyricsResult, LyricsSegment } from '../types/types';
 import { logger } from '../utils/logger';
 import { linderaStore, type LinderaTokenizer } from './lindera-store';
-import { romanizeJapaneseLine, WANAKANA_CDN_URL, type KanaToRomajiFn } from './romanize-jp';
+import { loadPinnedModule, npmFileUrls, type PinnedModule, type PinnedModuleLoader } from './pinned-module';
+import { romanizeJapaneseLine, WANAKANA_MODULE, type KanaToRomajiFn } from './romanize-jp';
 
 export type RomanizeLanguage = 'ja' | 'ko' | 'zh' | 'yue';
-export type ModuleLoader = (url: string) => Promise<unknown>;
+export type ModuleLoader = PinnedModuleLoader;
 
 export interface JapaneseRomanizerDeps {
   loadTokenizer(): Promise<LinderaTokenizer | null>;
   loadToRomaji(): Promise<KanaToRomajiFn | null>;
 }
 
-// Pinned single-file ESM modules loaded on demand so none of their dictionaries inflate the extension bundle.
-export const ROMANIZER_CDN_URLS: Readonly<Record<Exclude<RomanizeLanguage, 'ja'>, string>> = {
-  ko: 'https://cdn.jsdelivr.net/npm/koroman@1.0.16/+esm',
-  zh: 'https://cdn.jsdelivr.net/npm/pinyin-pro@3.29.5/+esm',
-  yue: 'https://cdn.jsdelivr.net/npm/to-jyutping@3.1.1/+esm',
+// Single-file builds loaded on demand so none of their dictionaries inflate the extension bundle.
+// Each is pinned to the SHA-256 of the file published on npm; a copy that doesn't match never runs.
+export const ROMANIZER_MODULES: Readonly<Record<Exclude<RomanizeLanguage, 'ja'>, PinnedModule>> = {
+  ko: {
+    name: 'koroman@1.0.16',
+    urls: npmFileUrls('koroman@1.0.16', 'src/koroman.core.js'),
+    sha256: '7BiR71Wm7JLR/ZRH6V+bC6mxLKqkCQc3jpqGPXvfvX4=',
+    format: 'esm',
+  },
+  zh: {
+    name: 'pinyin-pro@3.29.5',
+    urls: npmFileUrls('pinyin-pro@3.29.5', 'dist/index.js'),
+    sha256: 'pIgXNHB2is4HTDxP/7uIDoNSOzqpWYqBR8kw5/LVx9w=',
+    format: 'umd',
+  },
+  yue: {
+    name: 'to-jyutping@3.1.1',
+    urls: npmFileUrls('to-jyutping@3.1.1', 'dist/index.mjs'),
+    sha256: 'GY5s4JSD7SaPx784Ncno39bGjbpjXDZEFiQ8PEZc2gs=',
+    format: 'esm',
+  },
 };
 
 const HANGUL = /\p{Script=Hangul}/u;
@@ -247,10 +264,6 @@ export function needsJapaneseDictionary(result: LyricsResult | null): boolean {
   return detectRomanizeLanguages(result).includes('ja');
 }
 
-function defaultLoadModule(url: string): Promise<unknown> {
-  return import(/* @vite-ignore */ url);
-}
-
 function extractToRomaji(mod: unknown): KanaToRomajiFn | null {
   if (!mod || typeof mod !== 'object') return null;
   const record = mod as Record<string, unknown>;
@@ -262,7 +275,7 @@ function extractToRomaji(mod: unknown): KanaToRomajiFn | null {
 }
 
 export function createRomanizer(
-  loadModule: ModuleLoader = defaultLoadModule,
+  loadModule: ModuleLoader = loadPinnedModule,
   japaneseDeps?: JapaneseRomanizerDeps,
 ) {
   const romanizers = new Map<Exclude<RomanizeLanguage, 'ja'>, Promise<LanguageRomanizer | null>>();
@@ -271,7 +284,7 @@ export function createRomanizer(
   function loadRomanizer(language: Exclude<RomanizeLanguage, 'ja'>): Promise<LanguageRomanizer | null> {
     const cached = romanizers.get(language);
     if (cached) return cached;
-    const loading = loadModule(ROMANIZER_CDN_URLS[language]).then(mod => {
+    const loading = loadModule(ROMANIZER_MODULES[language]).then(mod => {
       const romanizer = extractRomanizer(language, mod);
       if (!romanizer) romanizers.delete(language);
       return romanizer;
@@ -288,7 +301,7 @@ export function createRomanizer(
   function loadToRomaji(): Promise<KanaToRomajiFn | null> {
     if (japaneseDeps) return japaneseDeps.loadToRomaji();
     if (!wanakanaPromise) {
-      wanakanaPromise = loadModule(WANAKANA_CDN_URL)
+      wanakanaPromise = loadModule(WANAKANA_MODULE)
         .then(mod => {
           const fn = extractToRomaji(mod);
           if (!fn) wanakanaPromise = null;

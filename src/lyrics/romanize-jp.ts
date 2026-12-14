@@ -1,7 +1,13 @@
 import type { LyricsLine, LyricsSegment } from '../types/types';
 import type { LinderaToken, LinderaTokenizer } from './lindera-store';
+import { npmFileUrls, type PinnedModule } from './pinned-module';
 
-export const WANAKANA_CDN_URL = 'https://cdn.jsdelivr.net/npm/wanakana@5.3.1/+esm';
+export const WANAKANA_MODULE: PinnedModule = {
+  name: 'wanakana@5.3.1',
+  urls: npmFileUrls('wanakana@5.3.1', 'esm/index.js'),
+  sha256: '+pz9H4QeVwlNpVqzctAiRid7ouL6ssdxcV3Cgk1OeF8=',
+  format: 'esm',
+};
 
 export type KanaToRomajiFn = (kana: string) => string;
 

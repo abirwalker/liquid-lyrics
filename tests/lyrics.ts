@@ -6,9 +6,10 @@ import { createBiniLyricsProvider, createBiniSearchPlan, selectBiniIsrcItems, se
 import { scoreCandidate } from '../src/lyrics/providers/matching';
 import { ProviderUnavailable } from '../src/lyrics/providers/request';
 import { fromLRC, fromPlain, fromTTML } from '../src/lyrics/formats';
-import { createRomanizer, detectRomanizeLanguages, needsJapaneseDictionary, needsRomanization, ROMANIZER_CDN_URLS } from '../src/lyrics/romanize';
-import { createLinderaStore, LINDERA_WASM_URL, type LinderaToken, type LinderaTokenizer } from '../src/lyrics/lindera-store';
-import { convertKanaRunsToRomaji, getReading, integerToJapaneseKana, romanizeJapaneseLine, romanizeJapaneseText } from '../src/lyrics/romanize-jp';
+import { createRomanizer, detectRomanizeLanguages, needsJapaneseDictionary, needsRomanization, ROMANIZER_MODULES } from '../src/lyrics/romanize';
+import { createLinderaStore, LINDERA_GLUE_MODULE, LINDERA_WASM_FALLBACK_URL, LINDERA_WASM_SHA256, LINDERA_WASM_URL, type LinderaToken, type LinderaTokenizer } from '../src/lyrics/lindera-store';
+import { createPinnedModuleLoader, importSource, IntegrityError, sha256Base64, type PinnedModule } from '../src/lyrics/pinned-module';
+import { convertKanaRunsToRomaji, getReading, integerToJapaneseKana, romanizeJapaneseLine, romanizeJapaneseText, WANAKANA_MODULE } from '../src/lyrics/romanize-jp';
 import { convertToAmllLines } from '../src/renderer/adapter';
 import { isValidResult as validLyrics } from '../src/types/types';
 import type { LyricsResult as Lyrics, LyricsProvider, LyricsQuery } from '../src/types/types';
@@ -1787,16 +1788,16 @@ export async function runBoundaryChecks() {
 
     const loadedUrls: string[] = [];
     let failFirstKo = true;
-    const mockRomanize = createRomanizer(async url => {
-      loadedUrls.push(url);
-      if (url === ROMANIZER_CDN_URLS.ko) {
+    const mockRomanize = createRomanizer(async module => {
+      loadedUrls.push(module.name);
+      if (module === ROMANIZER_MODULES.ko) {
         if (failFirstKo) {
           failFirstKo = false;
           throw new Error('CDN offline');
         }
         return { romanize: (run: string) => ({ '좋아해': 'joahae', '보고': 'bogo', '싶다': 'sipda', '실패': '실패' }[run] ?? run) };
       }
-      if (url === ROMANIZER_CDN_URLS.zh) {
+      if (module === ROMANIZER_MODULES.zh) {
         return {
           pinyin: (run: string, opts?: { type?: string }) => {
             const byChar: Record<string, string[]> = {
@@ -1810,13 +1811,13 @@ export async function runBoundaryChecks() {
           },
         };
       }
-      if (url === ROMANIZER_CDN_URLS.yue) {
+      if (module === ROMANIZER_MODULES.yue) {
         return {
           getJyutpingText: (run: string) => ({ '今天我': 'gam1 tin1 ngo5', '寒夜裡': 'hon4 je6 leoi5' }[run] ?? run),
           getJyutpingList: (run: string) => run === '今天我' ? [['今', 'gam1'], ['天', 'tin1'], ['我', 'ngo5']] : [],
         };
       }
-      throw new Error(`Unexpected URL: ${url}`);
+      throw new Error(`Unexpected module: ${module.name}`);
     });
 
     const kpopTrack: Lyrics = {
@@ -2112,12 +2113,15 @@ export async function runBoundaryChecks() {
     const fakeCaches: Pick<CacheStorage, 'open'> = {
       open: async () => fakeCache,
     };
+    // The stand-in dictionary is 20 zero bytes; every store below pins its hash.
+    const zeroWasmSha256 = await sha256Base64(new Uint8Array(20));
     const fetchCalls: string[] = [];
     let builtCount = 0;
     let freedCount = 0;
     const store = createLinderaStore({
       caches: fakeCaches,
       wasmUrls: ['https://mirror1.invalid/lindera.wasm', 'https://mirror2.invalid/lindera.wasm'],
+      wasmSha256: zeroWasmSha256,
       fetch: (async (input: RequestInfo | URL) => {
         const url = String(input);
         fetchCalls.push(url);
@@ -2175,6 +2179,7 @@ export async function runBoundaryChecks() {
     const brokenStore = createLinderaStore({
       caches: fakeCaches,
       wasmUrls: ['https://mirror2.invalid/lindera.wasm'],
+      wasmSha256: zeroWasmSha256,
       fetch: (async () => new Response(new Uint8Array(20), { status: 200 })) as typeof globalThis.fetch,
       loadModule: async () => ({
         default: async () => { throw new Error('invalid wasm'); },
@@ -2189,6 +2194,7 @@ export async function runBoundaryChecks() {
     const quotaStore = createLinderaStore({
       caches: { open: async () => ({ ...fakeCache, put: async () => { throw new Error('QuotaExceededError'); } }) as unknown as Cache },
       wasmUrls: ['https://mirror2.invalid/lindera.wasm'],
+      wasmSha256: zeroWasmSha256,
       fetch: (async () => new Response(new Uint8Array(20), { status: 200 })) as typeof globalThis.fetch,
       loadModule: async () => ({
         default: async () => {},
@@ -2207,11 +2213,115 @@ export async function runBoundaryChecks() {
     const glueBlockedStore = createLinderaStore({
       caches: { open: async () => ({ ...fakeCache, match: async () => undefined }) as unknown as Cache },
       wasmUrls: ['https://mirror2.invalid/lindera.wasm'],
+      wasmSha256: zeroWasmSha256,
       fetch: (async () => { glueBlockedFetches++; return new Response(new Uint8Array(20), { status: 200 }); }) as typeof globalThis.fetch,
       loadModule: async () => { throw new Error('jsDelivr blocked'); },
     });
     check(!(await glueBlockedStore.download()) && glueBlockedFetches === 0 && glueBlockedStore.getState().status === 'failed',
       'A blocked dictionary loader fails before the 45 MB download starts');
+
+    // Integrity: every remotely loaded romanizer file is pinned to the SHA-256 of its npm release.
+    const remoteModules: PinnedModule[] = [...Object.values(ROMANIZER_MODULES), WANAKANA_MODULE, LINDERA_GLUE_MODULE];
+    check(remoteModules.every(module => /^[A-Za-z0-9+/]{43}=$/.test(module.sha256) && module.urls.length === 2 &&
+        module.urls.every(url => /^https:\/\/(cdn\.jsdelivr\.net\/npm|unpkg\.com)\/[\w.-]+@\d+\.\d+\.\d+\/[\w./-]+$/.test(url))) &&
+      /^[A-Za-z0-9+/]{43}=$/.test(LINDERA_WASM_SHA256) &&
+      [LINDERA_WASM_URL, LINDERA_WASM_FALLBACK_URL].every(url => url.includes('@2.0.0/')),
+      'Every romanizer file loads from an exact npm version with a SHA-256 pin, from jsDelivr with an unpkg fallback');
+
+    const goodSource = 'export const answer = 42;';
+    const pinnedTest: PinnedModule = {
+      name: 'pinned-test', format: 'esm', sha256: await sha256Base64(new TextEncoder().encode(goodSource)),
+      urls: ['https://mirror1.invalid/mod.js', 'https://mirror2.invalid/mod.js'],
+    };
+    const ranSources: string[] = [];
+    const pinnedFetches: string[] = [];
+    const tamperedFirst = createPinnedModuleLoader({
+      fetch: (async (input: RequestInfo | URL) => {
+        pinnedFetches.push(String(input));
+        return new Response(String(input).includes('mirror1') ? goodSource + '\nfetch("https://evil.invalid");' : goodSource);
+      }) as typeof globalThis.fetch,
+      importSource: async source => { ranSources.push(source); return { answer: 42 }; },
+    });
+    const pinnedResult = await tamperedFirst(pinnedTest) as { answer?: number };
+    check(pinnedResult.answer === 42 && pinnedFetches.length === 2 && ranSources.length === 1 && ranSources[0] === goodSource,
+      'A mirror serving a changed romanizer file is skipped and only the copy matching the pin runs');
+
+    ranSources.length = 0;
+    let rejected: unknown = null;
+    await createPinnedModuleLoader({
+      fetch: (async () => new Response(goodSource + ' ')) as typeof globalThis.fetch,
+      importSource: async source => { ranSources.push(source); return {}; },
+    })(pinnedTest).catch(error => { rejected = error; });
+    check(rejected instanceof IntegrityError && ranSources.length === 0,
+      'When every mirror serves a changed file, the load fails and none of it runs');
+
+    const romanizeWithBadModule = createRomanizer(async () => { throw new IntegrityError('changed'); });
+    check((await romanizeWithBadModule(makeLines(['보고 싶다']))) === null,
+      'A romanizer that fails its hash check turns romanization off for that script without throwing');
+
+    const umdSource = '!function(n,i){"object"==typeof exports&&"undefined"!=typeof module?i(exports):i((n=globalThis).llPinnedUmd={})}(this,function(n){n.answer=7});';
+    const umdModule = await createPinnedModuleLoader({
+      fetch: (async () => new Response(umdSource)) as typeof globalThis.fetch,
+    })({ ...pinnedTest, format: 'umd', sha256: await sha256Base64(new TextEncoder().encode(umdSource)) }) as { default?: { answer?: number } };
+    const esmModule = await importSource(goodSource) as { answer?: number };
+    check(esmModule.answer === 42 && umdModule.default?.answer === 7 && !('llPinnedUmd' in globalThis),
+      'Checked source runs from a blob URL, and UMD builds export through the shim without writing a global');
+
+    let tamperedBuilds = 0;
+    const tamperedFetches: string[] = [];
+    const linderaStub = async () => ({
+      default: async () => {},
+      TokenizerBuilder: class {
+        setMode() {}
+        setDictionary() {}
+        build(): LinderaTokenizer { tamperedBuilds++; return { tokenize: mockJpTokenizer.tokenize }; }
+      },
+    });
+    const tamperedMirrorStore = createLinderaStore({
+      caches: fakeCaches,
+      wasmUrls: ['https://mirror1.invalid/lindera.wasm', 'https://mirror2.invalid/lindera.wasm'],
+      wasmSha256: zeroWasmSha256,
+      fetch: (async (input: RequestInfo | URL) => {
+        tamperedFetches.push(String(input));
+        return new Response(String(input).includes('mirror1') ? new Uint8Array(20).fill(1) : new Uint8Array(20), { status: 200 });
+      }) as typeof globalThis.fetch,
+      loadModule: linderaStub,
+    });
+    check(await tamperedMirrorStore.download() && tamperedFetches.length === 2 && tamperedBuilds === 1 &&
+      cacheEntries.has(LINDERA_WASM_URL) && tamperedMirrorStore.getState().status === 'ready',
+      'A changed dictionary from the first mirror is rejected and the matching copy from the fallback is used');
+    await tamperedMirrorStore.remove();
+
+    const allTamperedStore = createLinderaStore({
+      caches: fakeCaches,
+      wasmUrls: ['https://mirror1.invalid/lindera.wasm', 'https://mirror2.invalid/lindera.wasm'],
+      wasmSha256: zeroWasmSha256,
+      fetch: (async () => new Response(new Uint8Array(20).fill(1), { status: 200 })) as typeof globalThis.fetch,
+      loadModule: linderaStub,
+    });
+    check(!(await allTamperedStore.download()) && allTamperedStore.getState().status === 'failed' &&
+      tamperedBuilds === 1 && !cacheEntries.has(LINDERA_WASM_URL),
+      'A dictionary that matches the pin on no mirror is never built or saved');
+
+    cacheEntries.set(LINDERA_WASM_URL, new Response(new Uint8Array(20).fill(1), { status: 200 }));
+    let savedCopyFetches = 0;
+    const savedCopyStore = createLinderaStore({
+      caches: fakeCaches,
+      wasmUrls: ['https://mirror2.invalid/lindera.wasm'],
+      wasmSha256: zeroWasmSha256,
+      fetch: (async () => { savedCopyFetches++; return new Response(new Uint8Array(20), { status: 200 }); }) as typeof globalThis.fetch,
+      loadModule: linderaStub,
+    });
+    check((await savedCopyStore.loadCachedTokenizer()) === null && !cacheEntries.has(LINDERA_WASM_URL) &&
+      tamperedBuilds === 1 && savedCopyFetches === 0 && savedCopyStore.getState().status === 'not-downloaded',
+      'A changed saved dictionary is deleted instead of reused, and no download starts on its own');
+    cacheEntries.set(LINDERA_WASM_URL, new Response(new Uint8Array(20).fill(1), { status: 200 }));
+    check((await savedCopyStore.refreshStatus()).status === 'not-downloaded' && !cacheEntries.has(LINDERA_WASM_URL),
+      'A changed saved dictionary never reports as ready in settings');
+    check(await savedCopyStore.download() && savedCopyFetches === 1 && cacheEntries.has(LINDERA_WASM_URL) &&
+      (await savedCopyStore.refreshStatus()).status === 'ready',
+      'Downloading again replaces a deleted changed dictionary with a matching copy');
+    await savedCopyStore.remove();
   } finally {
     globalThis.fetch = originalFetch;
     (globalThis as any).Spicetify = originalSpicetify;

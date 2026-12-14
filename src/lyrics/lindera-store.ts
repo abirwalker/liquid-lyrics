@@ -1,9 +1,18 @@
 import { logger } from '../utils/logger';
+import { loadPinnedModule, matchesPin, npmFileUrls, IntegrityError, type PinnedModule, type PinnedModuleLoader } from './pinned-module';
 
 export const LINDERA_CACHE_NAME = 'liquid-lyrics-romanizer';
-export const LINDERA_ESM_URL = 'https://cdn.jsdelivr.net/npm/lindera-wasm-web-unidic@2.0.0/+esm';
+export const LINDERA_GLUE_MODULE: PinnedModule = {
+  name: 'lindera-wasm-web-unidic@2.0.0 loader',
+  urls: npmFileUrls('lindera-wasm-web-unidic@2.0.0', 'lindera_wasm.js'),
+  sha256: 'gtMib0EZN6dWckQk8gOq9nS26uohFo6burwno0v26QI=',
+  format: 'esm',
+};
 export const LINDERA_WASM_URL = 'https://cdn.jsdelivr.net/npm/lindera-wasm-web-unidic@2.0.0/lindera_wasm_bg.wasm';
 export const LINDERA_WASM_FALLBACK_URL = 'https://unpkg.com/lindera-wasm-web-unidic@2.0.0/lindera_wasm_bg.wasm';
+// SHA-256 of lindera_wasm_bg.wasm as published on npm. Checked after every download and before
+// every use of the saved copy, so a changed file is never run or kept.
+export const LINDERA_WASM_SHA256 = 'mxdA/aIJ+L4EDP7U5MlQ7BRph+yDuNQf1v87oJD4Uq0=';
 // Exact uncompressed byte length of lindera-wasm-web-unidic@2.0.0/lindera_wasm_bg.wasm;
 // needed for accurate streaming progress when CDNs send Brotli-compressed Content-Length.
 export const LINDERA_WASM_BYTES = 46_883_517;
@@ -36,8 +45,10 @@ export interface JapaneseDictState {
 export interface LinderaStoreDeps {
   caches?: Pick<CacheStorage, 'open'> | null;
   fetch?: typeof globalThis.fetch;
-  loadModule?: (url: string) => Promise<unknown>;
+  loadModule?: PinnedModuleLoader;
   wasmUrls?: readonly string[];
+  /** Base64 SHA-256 the dictionary must match; tests pass the hash of their stand-in bytes. */
+  wasmSha256?: string;
 }
 
 interface LinderaModule {
@@ -47,10 +58,6 @@ interface LinderaModule {
     setDictionary(dict: string): void;
     build(): LinderaTokenizer;
   };
-}
-
-function defaultLoadModule(url: string): Promise<unknown> {
-  return import(/* @vite-ignore */ url);
 }
 
 function extractLinderaModule(mod: unknown): LinderaModule | null {
@@ -84,16 +91,12 @@ function readyState(sizeBytes: number): JapaneseDictState {
   return { status: 'ready', loadedBytes: sizeBytes, totalBytes: sizeBytes, progress: 1, sizeBytes, error: null };
 }
 
-function cachedSize(response: Response): number {
-  const length = Number(response.headers.get('content-length'));
-  return Number.isFinite(length) && length > 0 ? length : LINDERA_WASM_BYTES;
-}
-
 export function createLinderaStore(deps: LinderaStoreDeps = {}) {
   const getCaches = () => (deps.caches !== undefined ? deps.caches : globalThis.caches ?? null);
   const fetchFn = deps.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
-  const loadModule = deps.loadModule ?? defaultLoadModule;
+  const loadModule = deps.loadModule ?? loadPinnedModule;
   const wasmUrls = deps.wasmUrls ?? [LINDERA_WASM_URL, LINDERA_WASM_FALLBACK_URL];
+  const wasmSha256 = deps.wasmSha256 ?? LINDERA_WASM_SHA256;
 
   let state: JapaneseDictState = Object.freeze(idleState('unknown'));
 
@@ -103,6 +106,8 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
   let downloadPromise: Promise<boolean> | null = null;
   let downloadAbort: AbortController | null = null;
   let linderaModulePromise: Promise<LinderaModule | null> | null = null;
+  // Size of the saved copy once it has passed the hash check this session, so status checks don't re-hash 45 MB.
+  let verifiedCacheSize: number | null = null;
 
   function publish(next: JapaneseDictState): JapaneseDictState {
     state = Object.freeze(next);
@@ -133,9 +138,7 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
     }
   }
 
-  async function matchCachedWasm(): Promise<Response | null> {
-    const cache = await openCache();
-    if (!cache) return null;
+  async function matchCachedWasm(cache: Cache): Promise<Response | null> {
     try {
       return (await cache.match(LINDERA_WASM_URL)) ?? null;
     } catch {
@@ -143,9 +146,50 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
     }
   }
 
+  /** Reads the saved dictionary and returns it only if it still matches the pin; a changed copy is deleted. */
+  async function readVerifiedCachedWasm(): Promise<Uint8Array<ArrayBuffer> | null> {
+    const cache = await openCache();
+    if (!cache) return null;
+    const cached = await matchCachedWasm(cache);
+    if (!cached) {
+      verifiedCacheSize = null;
+      return null;
+    }
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+      bytes = new Uint8Array(await cached.arrayBuffer());
+    } catch (error) {
+      logger.warn('[Liquid Lyrics] Could not read the saved Japanese dictionary:', error);
+      return null;
+    }
+    if (await matchesPin(bytes, wasmSha256)) {
+      verifiedCacheSize = bytes.byteLength;
+      return bytes;
+    }
+    verifiedCacheSize = null;
+    logger.warn('[Liquid Lyrics] Saved Japanese dictionary does not match its pinned SHA-256; deleting it.');
+    try {
+      await cache.delete(LINDERA_WASM_URL);
+    } catch (error) {
+      logger.warn('[Liquid Lyrics] Could not delete the changed Japanese dictionary:', error);
+    }
+    return null;
+  }
+
+  /** Size of a saved copy that passes the hash check, or null when there is none. */
+  async function verifiedCachedWasmSize(): Promise<number | null> {
+    if (verifiedCacheSize !== null) {
+      const cache = await openCache();
+      if (cache && await matchCachedWasm(cache)) return verifiedCacheSize;
+      verifiedCacheSize = null;
+      return null;
+    }
+    return (await readVerifiedCachedWasm())?.byteLength ?? null;
+  }
+
   async function loadLinderaModule(): Promise<LinderaModule | null> {
     if (!linderaModulePromise) {
-      linderaModulePromise = loadModule(LINDERA_ESM_URL)
+      linderaModulePromise = loadModule(LINDERA_GLUE_MODULE)
         .then(mod => {
           const parsed = extractLinderaModule(mod);
           if (!parsed) linderaModulePromise = null;
@@ -172,9 +216,9 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
 
   async function refreshStatus(): Promise<JapaneseDictState> {
     if (downloadPromise) return state;
-    const cached = await matchCachedWasm();
-    if (cached) {
-      return publish(readyState(cachedSize(cached)));
+    const cachedSize = await verifiedCachedWasmSize();
+    if (cachedSize !== null) {
+      return publish(readyState(cachedSize));
     }
     // A tokenizer built this session keeps working even when the cache copy couldn't be saved.
     if (tokenizer) return state;
@@ -238,6 +282,9 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
     const bytes = concatChunks(chunks, loadedBytes);
     // Reject tiny error bodies that slipped past status checks.
     if (bytes.byteLength < 8) throw new Error('Japanese dictionary download was incomplete');
+    if (!(await matchesPin(bytes, wasmSha256))) {
+      throw new IntegrityError(`Japanese dictionary from ${url} does not match its pinned SHA-256`);
+    }
     return bytes;
   }
 
@@ -245,9 +292,9 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
     if (downloadPromise) return downloadPromise;
 
     downloadPromise = (async () => {
-      const existing = await matchCachedWasm();
-      if (existing) {
-        publish(readyState(cachedSize(existing)));
+      const existingSize = await verifiedCachedWasmSize();
+      if (existingSize !== null) {
+        publish(readyState(existingSize));
         return true;
       }
 
@@ -305,7 +352,10 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
         tokenizer = await buildTokenizerFromSource(bytes);
         const cache = await openCache();
         try {
-          if (cache) await cache.put(LINDERA_WASM_URL, cachedResponse);
+          if (cache) {
+            await cache.put(LINDERA_WASM_URL, cachedResponse);
+            verifiedCacheSize = bytes.byteLength;
+          }
         } catch (error) {
           // A full storage quota only costs the next session a re-download; this session can still romanize.
           logger.warn('[Liquid Lyrics] Could not cache Japanese dictionary:', error);
@@ -336,9 +386,9 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
     if (tokenizerPromise) return tokenizerPromise;
 
     tokenizerPromise = (async () => {
-      const cached = await matchCachedWasm();
+      const cached = await readVerifiedCachedWasm();
       if (!cached) {
-        if (!downloadPromise && state.status === 'unknown') {
+        if (!downloadPromise && (state.status === 'unknown' || state.status === 'ready')) {
           publish(idleState('not-downloaded'));
         }
         return null;
@@ -346,7 +396,7 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
       try {
         const built = await buildTokenizerFromSource(cached);
         tokenizer = built;
-        publish(readyState(cachedSize(cached)));
+        publish(readyState(cached.byteLength));
         return built;
       } catch (error) {
         logger.warn('[Liquid Lyrics] Cached Lindera failed to initialize:', error);
@@ -365,6 +415,7 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
       try { tokenizer.free?.(); } catch { /* ignore */ }
       tokenizer = null;
     }
+    verifiedCacheSize = null;
     const cache = await openCache();
     if (cache) {
       try {
