@@ -9,11 +9,19 @@ let autoAdvance = false;
 let autoAdvanceStart = 0;
 let autoAdvanceBase = 0;
 const seeks: number[] = [];
+// Spotify keeps reporting the old position for a moment after a seek.
+let seekLagMs = 0;
+let staleUntil = 0;
+let staleBase = 0;
+let staleStart = 0;
 const visibility: boolean[] = [];
 globalThis.Spicetify = {
   Player: {
     data: {},
     getProgress: () => {
+      if (performance.now() < staleUntil) {
+        return Math.round(staleBase + (autoAdvance && playing ? performance.now() - staleStart : 0));
+      }
       if (autoAdvance && playing) {
         return Math.round(autoAdvanceBase + (performance.now() - autoAdvanceStart));
       }
@@ -22,6 +30,11 @@ globalThis.Spicetify = {
     getDuration: () => 60000,
     isPlaying: () => playing,
     seek: (time) => {
+      if (seekLagMs > 0) {
+        staleBase = autoAdvance && playing ? Math.round(autoAdvanceBase + (performance.now() - autoAdvanceStart)) : progress;
+        staleStart = performance.now();
+        staleUntil = staleStart + seekLagMs;
+      }
       seeks.push(time);
       progress = time;
       autoAdvanceBase = time;
@@ -229,6 +242,7 @@ Object.assign(window, { fixture: {
   forwardBackingFixture, rockabyeShapeFixture, pausedBackingFixture, emphasisFixture, romanizedFixture,
   measure, seeks, visibility, closeSettings,
   openSettings: () => openSettings({ version: '1.0.0', reloadLyrics: () => {}, showWhatsNew: () => {}, applyRomanization: () => view.refreshRomanization() }),
+  setSeekLag: (ms: number) => { seekLagMs = ms; },
   setProgress: (time: number) => { progress = time; autoAdvanceBase = time; autoAdvanceStart = performance.now(); },
   setAutoAdvance: (enabled: boolean) => {
     if (autoAdvance && playing && !enabled) {
