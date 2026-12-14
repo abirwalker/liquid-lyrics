@@ -1000,6 +1000,27 @@ try {
   const longWordEmphasis = await evaluate(`fixture.view.player.currentLyricGroups[4].mainLine.splittedWords
     .filter(word => word.mainElement.classList.contains('FmKaba_emphasize')).map(word => word.word).join('')`);
   assert.equal(longWordEmphasis, 'compromise?', 'a long word split into syllables keeps its emphasis when one syllable is held');
+  // Emphasized glow and normal word highlights must not be clipped by paint containment or shrunken word padding.
+  const glowHeadroom = await evaluate(`(() => {
+    const line = document.querySelector('.ll-player .FmKaba_lyricLine:has(.FmKaba_lyricMainLine)');
+    const normal = document.querySelector('.ll-player .FmKaba_lyricMainLine > span > span:not(.FmKaba_emphasize)');
+    const emphasized = document.querySelector('.ll-player .FmKaba_lyricMainLine span.FmKaba_emphasize');
+    const font = parseFloat(getComputedStyle(line).fontSize) || 1;
+    const ns = normal ? getComputedStyle(normal) : null;
+    const es = emphasized ? getComputedStyle(emphasized) : null;
+    return {
+      contain: getComputedStyle(line).contain,
+      normalInlineEm: ns ? parseFloat(ns.paddingLeft) / font : 0,
+      normalBottomEm: ns ? parseFloat(ns.paddingBottom) / font : 0,
+      emphInlineEm: es ? parseFloat(es.paddingLeft) / font : 0,
+      emphBottomEm: es ? parseFloat(es.paddingBottom) / font : 0,
+    };
+  })()`);
+  assert.ok(!glowHeadroom.contain.includes('paint'),
+    `lyric line drops paint containment so glow is not clipped at the line box: ${JSON.stringify(glowHeadroom)}`);
+  assert.ok(glowHeadroom.normalInlineEm >= 0.9 && glowHeadroom.normalBottomEm >= 0.9 &&
+    glowHeadroom.emphInlineEm >= 0.9 && glowHeadroom.emphBottomEm >= 0.9,
+    `normal and emphasized words keep full >=0.9em mask headroom: ${JSON.stringify(glowHeadroom)}`);
   // The lyric font follows the container width, so a resize changes every word's width.
   for (const width of [700, 1148]) {
     await command('Emulation.setDeviceMetricsOverride', { width, height: 964, deviceScaleFactor: 1, mobile: false });
