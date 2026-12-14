@@ -11,7 +11,7 @@ import { createLinderaStore, LINDERA_WASM_URL, type LinderaToken, type LinderaTo
 import { convertKanaRunsToRomaji, getReading, integerToJapaneseKana, romanizeJapaneseLine, romanizeJapaneseText } from '../src/lyrics/romanize-jp';
 import { convertToAmllLines } from '../src/renderer/adapter';
 import { isValidResult as validLyrics } from '../src/types/types';
-import type { LyricsResult as Lyrics, LyricsProvider } from '../src/types/types';
+import type { LyricsResult as Lyrics, LyricsProvider, LyricsQuery } from '../src/types/types';
 import { fetchLyricsChain, createDefaultChain, fetchLyrics } from '../src/lyrics/chain';
 import { LyricsCache, MemoryCache, IndexedDbStorage, getCacheKeys, normalizeString } from '../src/storage/cache';
 import { setMarkedInstrumental } from '../src/storage/instrumental-marks';
@@ -1330,35 +1330,29 @@ export async function runBoundaryChecks() {
     check((await failingIsrcLookup('3USxtqRwSYz57Ewm6wWRMp')) === undefined,
       'Failed Spotify ISRC metadata lookup resolves to undefined without throwing');
 
-    const silentLogger = { info() {}, error() {} };
     let resolverCalls = 0;
-    const seenIsrcs: Array<string | undefined> = [];
-    const isrcController = createLyricsController(async q => {
-      seenIsrcs.push(q.isrc);
-      return null;
-    }, {
-      logger: silentLogger,
-      resolveIsrc: async () => { resolverCalls++; return 'USUM72308543'; },
-    });
-    await isrcController.onTrackChange({ uri: 'spotify:local:Artist:Album:Local+Song:180', name: 'Local Song', artists: [{ name: 'Artist' }] });
-    await isrcController.onTrackChange({ uri: 'spotify:episode:512ojhOuo1ktJprKbVcKyQ', name: 'Podcast Ep', artists: [{ name: 'Host' }] });
-    check(resolverCalls === 0 && seenIsrcs.every(value => value === undefined),
-      'Local files and podcasts skip Spotify ISRC lookup');
-    await isrcController.onTrackChange({ uri: 'spotify:track:3USxtqRwSYz57Ewm6wWRMp', name: 'Calling', artists: [{ name: 'Metro Boomin' }] });
-    check(resolverCalls === 1 && seenIsrcs.at(-1) === 'USUM72308543',
-      'Track controller attaches resolved ISRC to LyricsQuery before fetching lyrics');
-    isrcController.destroy();
-
-    const failingController = createLyricsController(async q => {
-      seenIsrcs.push(q.isrc);
-      return null;
-    }, {
-      logger: silentLogger,
-      resolveIsrc: async () => { throw new Error('metadata failed'); },
-    });
-    await failingController.onTrackChange({ uri: 'spotify:track:3USxtqRwSYz57Ewm6wWRMp', name: 'Calling', artists: [{ name: 'Metro Boomin' }] });
-    check(seenIsrcs.at(-1) === undefined, 'ISRC lookup failure leaves query without ISRC and still fetches lyrics');
-    failingController.destroy();
+    const countingResolver = async () => { resolverCalls++; return 'USUM72308543'; };
+    const isrcRequests: string[] = [];
+    globalThis.fetch = async input => { isrcRequests.push(String(input)); return new Response(null, { status: 404 }); };
+    const isrcCallingQuery: LyricsQuery = { song: 'Calling', artist: 'Metro Boomin', durationMs: 219000, spotifyId: '3USxtqRwSYz57Ewm6wWRMp' };
+    const wordCache = new LyricsCache();
+    await wordCache.set(isrcCallingQuery, { source: 'lyricsplus', instrumental: false, lines: [{
+      text: 'Hi', timing: 'word', startMs: 0, endMs: 1000, agent: null,
+      segments: [{ text: 'Hi', startMs: 0, endMs: 1000, role: null }],
+    }] });
+    const cachedCalling = await fetchLyrics(isrcCallingQuery, undefined, wordCache, countingResolver);
+    check(cachedCalling?.cached === true && resolverCalls === 0 && isrcRequests.length === 0,
+      'Saved lyrics return without waiting for the Spotify ISRC lookup');
+    await fetchLyrics({ ...isrcCallingQuery, skipCache: true }, undefined, new LyricsCache(), countingResolver);
+    check(resolverCalls === 1 && isrcRequests.some(url => url.includes('isrc=USUM72308543')),
+      'A cache miss resolves the ISRC and passes it to the providers');
+    await fetchLyrics({ song: 'Local Song', artist: 'Artist', skipCache: true }, undefined, new LyricsCache(), countingResolver);
+    check(resolverCalls === 1, 'Tracks without a Spotify ID (local files, podcasts) skip the ISRC lookup');
+    isrcRequests.length = 0;
+    await fetchLyrics({ ...isrcCallingQuery, skipCache: true }, undefined, new LyricsCache(),
+      async () => { throw new Error('metadata failed'); });
+    check(isrcRequests.length > 0 && !isrcRequests.some(url => url.includes('isrc=')),
+      'ISRC lookup failure still fetches lyrics by name');
 
     // Recorded BiniLyrics ?isrc= responses (no live calls)
     const recordedCallingIsrcHit = {
@@ -1879,7 +1873,7 @@ export async function runBoundaryChecks() {
     check((await mockRomanize(makeLines(['실패']))) === null,
       'Half-converted lines leaving Hangul behind are rejected instead of shipping broken romanization');
 
-    const romanCtrl = createLyricsController(async q => makeLines([q.song]), { resolveIsrc: () => undefined });
+    const romanCtrl = createLyricsController(async q => makeLines([q.song]));
     await romanCtrl.onTrackChange({ uri: 'spotify:track:1111111111111111111111', name: '좋아해', artists: [{ name: 'Artist' }] });
     const firstQuery = romanCtrl.getState().query!;
     romanCtrl.setSongwriters(firstQuery, ['Writer One']);

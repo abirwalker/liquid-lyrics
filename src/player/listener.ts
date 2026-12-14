@@ -2,7 +2,6 @@ import type { LyricsQuery, LyricsResult } from '../types/types';
 import { getSongwriters } from '../types/types';
 import { logger as defaultLogger } from '../utils/logger';
 import { ProviderUnavailable } from '../lyrics/providers/request';
-import { lookupSpotifyIsrc, type IsrcResolver } from './isrc';
 
 // Short outages (a server restart, a network switch) usually clear within seconds.
 const RETRY_DELAYS_MS = [5000, 20000];
@@ -76,7 +75,6 @@ export interface LyricsControllerOptions {
   logger?: LyricsLogger;
   onLyricsLoaded?: (result: LyricsResult | null, query: LyricsQuery) => void;
   retryDelaysMs?: readonly number[];
-  resolveIsrc?: IsrcResolver;
 }
 
 type LoadOptions = { force?: boolean; skipCache?: boolean; probeAll?: boolean; attempt?: number };
@@ -104,7 +102,6 @@ export function createLyricsController(
       : (loggerOrOptions as LyricsControllerOptions);
 
   const retryDelaysMs = callbacks.retryDelaysMs ?? RETRY_DELAYS_MS;
-  const resolveIsrc = callbacks.resolveIsrc ?? lookupSpotifyIsrc;
   let activeUri: string | null = null;
   let activeAbort: AbortController | null = null;
   let cancelRetry: (() => void) | null = null;
@@ -205,19 +202,7 @@ export function createLyricsController(
       return null;
     }
 
-    let query = baseQuery;
-    if (!query.isrc && query.spotifyId) {
-      let isrc: string | undefined;
-      try {
-        const resolved = resolveIsrc(query.spotifyId, abort.signal);
-        isrc = resolved instanceof Promise ? await resolved : resolved;
-      } catch {
-        isrc = undefined;
-      }
-      if (abort.signal.aborted || activeAbort !== abort) return null;
-      if (isrc) query = { ...query, isrc };
-    }
-
+    const query = baseQuery;
     const actionLabel = options.attempt ? `Retry ${options.attempt}` : options.force ? 'Refetching track' : 'Track changed';
     logger.info(`[Liquid Lyrics] ${actionLabel}: ${query.artist} - ${query.song}`);
     logger.info('[Liquid Lyrics] Fetching lyrics for:', {
@@ -226,7 +211,6 @@ export function createLyricsController(
       album: query.album,
       durationMs: query.durationMs,
       spotifyId: query.spotifyId,
-      isrc: query.isrc,
     });
 
     try {
