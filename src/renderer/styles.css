@@ -304,6 +304,8 @@ button[data-testid="lyrics-button"],
 }
 
 #liquid-lyrics-overlay .FmKaba_lyricLine {
+  /* Drop AMLL's paint containment so emphasized glow and float are not clipped at the .2em line box. */
+  contain: layout style;
   content-visibility: visible;
   contain-intrinsic-size: none;
 }
@@ -384,13 +386,6 @@ button[data-testid="lyrics-button"],
 #liquid-lyrics-overlay .FmKaba_lyricMainLine > span {
   max-width: 100%;
   overflow-wrap: anywhere;
-}
-
-#liquid-lyrics-overlay .FmKaba_lyricMainLine > span > span:not(.FmKaba_emphasize) {
-  padding-block-end: .25em;
-  margin-block-end: -.25em;
-  padding-inline: .15em;
-  margin-inline: -.15em;
 }
 
 #liquid-lyrics-overlay .FmKaba_lyricMainLine span.FmKaba_emphasize {
