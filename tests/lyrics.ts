@@ -2208,6 +2208,16 @@ export async function runBoundaryChecks() {
     check(await quotaStore.download() && quotaStore.getState().status === 'ready' &&
       (await quotaStore.refreshStatus()).status === 'ready' && (await quotaStore.loadCachedTokenizer()) !== null,
       'A full storage quota still keeps the downloaded dictionary working for this session');
+
+    let glueBlockedFetches = 0;
+    const glueBlockedStore = createLinderaStore({
+      caches: { open: async () => ({ ...fakeCache, match: async () => undefined }) as unknown as Cache },
+      wasmUrls: ['https://mirror2.invalid/lindera.wasm'],
+      fetch: (async () => { glueBlockedFetches++; return new Response(new Uint8Array(20), { status: 200 }); }) as typeof globalThis.fetch,
+      loadModule: async () => { throw new Error('jsDelivr blocked'); },
+    });
+    check(!(await glueBlockedStore.download()) && glueBlockedFetches === 0 && glueBlockedStore.getState().status === 'failed',
+      'A blocked dictionary loader fails before the 45 MB download starts');
   } finally {
     globalThis.fetch = originalFetch;
     (globalThis as any).Spicetify = originalSpicetify;

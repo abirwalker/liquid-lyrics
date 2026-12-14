@@ -270,6 +270,19 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
         return true;
       }
 
+      // The glue only comes from jsDelivr, so load it first: if it's blocked, a 45 MB download could never build.
+      if (!(await loadLinderaModule())) {
+        publish({
+          status: 'failed',
+          loadedBytes: 0,
+          totalBytes: LINDERA_WASM_BYTES,
+          progress: null,
+          sizeBytes: null,
+          error: 'Could not load the dictionary loader',
+        });
+        return false;
+      }
+
       const abort = new AbortController();
       downloadAbort = abort;
       publish({
