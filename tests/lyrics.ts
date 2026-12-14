@@ -1989,6 +1989,15 @@ export async function runBoundaryChecks() {
         { surface: 'に', phonologicalSurfaceForm: 'ニ', reading: 'ニ', partOfSpeech: '助詞' },
         { surface: '書く', phonologicalSurfaceForm: 'カク', reading: 'カク', partOfSpeech: '動詞' },
       ],
+      // Simulates Lindera omitting the ASCII space between は and いつ.
+      '「答えは いつ？」': [
+        { surface: '「', partOfSpeech: '補助記号' },
+        { surface: '答え', phonologicalSurfaceForm: 'コタエ', reading: 'コタエ', partOfSpeech: '名詞' },
+        { surface: 'は', phonologicalSurfaceForm: 'ワ', reading: 'ハ', partOfSpeech: '助詞' },
+        { surface: 'いつ', phonologicalSurfaceForm: 'イツ', reading: 'イツ', partOfSpeech: '代名詞' },
+        { surface: '？', partOfSpeech: '補助記号' },
+        { surface: '」', partOfSpeech: '補助記号' },
+      ],
       '謎漢字': [
         { surface: '謎漢字', partOfSpeech: '名詞' },
       ],
@@ -2054,6 +2063,24 @@ export async function runBoundaryChecks() {
       jpAbove[0].words.map(w => `${w.word}:${w.ruby?.[0]?.word ?? ''}`).join(',') ===
         '過ぎる:sugiru,ノート:nooto,の:no,余白:yohaku,に:ni,書く:kaku',
       'Split Japanese words keep 1-to-1 alignment in swap and above romanization modes');
+
+    const jpSpacedLine = romanizeJapaneseLine({
+      text: '「答えは いつ？」',
+      timing: 'word',
+      startMs: 3000,
+      endMs: 4200,
+      agent: null,
+      segments: [
+        { text: '「答え', startMs: 3000, endMs: 3400, role: null },
+        { text: 'は', startMs: 3400, endMs: 3600, role: null },
+        { text: ' ', startMs: null, endMs: null, role: null },
+        { text: 'いつ？」', startMs: 3600, endMs: 4200, role: null },
+      ],
+    }, mockJpTokenizer, mockToRomaji);
+    check(jpSpacedLine?.roman === '‘kotae wa itsu?’' &&
+      jpSpacedLine.segments.map(s => `${s.text}:${s.roman ?? ''}`).join(',') ===
+        '「答え:‘kotae,は:wa, :,いつ？」:itsu?’',
+      'Skipped whitespace tokens from Lindera do not shift or drop leading characters of following words');
 
     // Offline Lindera Cache Storage lifecycle: never auto-downloads, streams progress, falls back, cancels, and removes.
     const cacheEntries = new Map<string, Response>();

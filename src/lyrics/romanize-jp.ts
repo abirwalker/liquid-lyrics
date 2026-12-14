@@ -385,27 +385,67 @@ export function convertKanaRunsToRomaji(text: string, toRomaji: KanaToRomajiFn):
   });
 }
 
+function findSurfaceInChars(fullChars: string[], surfChars: string[], from: number): number {
+  if (surfChars.length === 0) return from;
+  for (let pos = from; pos + surfChars.length <= fullChars.length; pos++) {
+    let matched = true;
+    for (let k = 0; k < surfChars.length; k++) {
+      if (fullChars[pos + k] !== surfChars[k]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return pos;
+  }
+  return from;
+}
+
 export function tokenizeJapaneseLine(
   fullText: string,
   tokenizer: LinderaTokenizer,
   providerWordStarts?: ReadonlySet<number>,
 ): LineReading {
+  const fullChars = [...fullText];
   const tokens = tokenizer.tokenize(fullText);
   const chars: LineCharReading[] = [];
   const outTokens: TokenReading[] = [];
   let surfaceOffset = 0;
 
+  const appendSkippedGap = (until: number) => {
+    if (until <= surfaceOffset) return;
+    const gapChars = fullChars.slice(surfaceOffset, until);
+    const gapText = gapChars.join('');
+    const tokenIndex = outTokens.length;
+    for (const ch of gapChars) {
+      chars.push({ kana: ch, tokenIndex });
+    }
+    outTokens.push({ text: gapText, pos: '空白', relationshipToPrevious: 'independent' });
+    surfaceOffset = until;
+  };
+
   for (let i = 0; i < tokens.length; i++) {
     let tok = tokens[i];
     const surface = tok.surface ?? '';
+    const rawSurfChars = [...surface];
+
+    // Lindera omits whitespace tokens, which otherwise shifts chars[] left and drops the first
+    // character of words after a space (e.g. "答えは いつ？" -> "tsu?"). Re-insert skipped gaps.
+    const alignedOffset = findSurfaceInChars(fullChars, rawSurfChars, surfaceOffset);
+    appendSkippedGap(alignedOffset);
 
     // Combine contiguous digit tokens when immediately followed by Japanese (e.g. 1000年 -> sennen, 5次元 -> gojigen).
     if (DIGIT_TOKEN.test(surface)) {
       let end = i;
       let combinedSurface = surface;
+      let combinedLen = rawSurfChars.length;
       while (end + 1 < tokens.length && DIGIT_TOKEN.test(tokens[end + 1].surface ?? '')) {
+        const nextChars = [...(tokens[end + 1].surface ?? '')];
+        if (findSurfaceInChars(fullChars, nextChars, surfaceOffset + combinedLen) !== surfaceOffset + combinedLen) {
+          break;
+        }
         end++;
         combinedSurface += tokens[end].surface ?? '';
+        combinedLen += nextChars.length;
       }
       const follower = tokens[end + 1]?.surface ?? '';
       const numericKana = follower && HAS_JAPANESE_SCRIPT.test(follower)
@@ -454,7 +494,7 @@ export function tokenizeJapaneseLine(
     const nextSurface = tokens[i + 1]?.surface ?? '';
 
     let resolvedKana: string;
-    const hasKanji = [...surface].some(isKanji);
+    const hasKanji = rawSurfChars.some(isKanji);
     if (!hasKanji) {
       resolvedKana = toHiragana(surface);
     } else if (surface === '言う' && baseForm === '言う') {
@@ -469,10 +509,9 @@ export function tokenizeJapaneseLine(
 
     resolvedKana = normalizeTokenKana(surface, resolvedKana, pos);
     const perChar = alignSurfaceToKana(surface, resolvedKana);
-    const surfChars = [...surface];
     const tokenIndex = outTokens.length;
-    for (let j = 0; j < surfChars.length; j++) {
-      chars.push({ kana: perChar[j] ?? surfChars[j], tokenIndex });
+    for (let j = 0; j < rawSurfChars.length; j++) {
+      chars.push({ kana: perChar[j] ?? rawSurfChars[j], tokenIndex });
     }
 
     const token: TokenReading = { text: surface, pos, posDetail1, baseForm };
@@ -480,9 +519,10 @@ export function tokenizeJapaneseLine(
       ...token,
       relationshipToPrevious: classifyTokenRelationship(outTokens.at(-1), token),
     });
-    surfaceOffset += surfChars.length;
+    surfaceOffset += rawSurfChars.length;
   }
 
+  appendSkippedGap(fullChars.length);
   return { chars, tokens: outTokens };
 }
 
