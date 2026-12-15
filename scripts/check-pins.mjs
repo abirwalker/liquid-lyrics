@@ -1,8 +1,9 @@
 // Checks the romanizer files Liquid Lyrics downloads at runtime, and AMLL Core, against npm.
 //
-//   npm run pins                      Fail if a pin's hash is wrong, or a newer version is out and not skipped.
+//   npm run pins                      Fail if a pin's hash is wrong; warn if a newer version is out and not skipped.
+//   npm run pins -- --require-latest  Also fail on a newer version (the weekly workflow runs this).
 //   npm run pins -- --update [pkg]    Move romanizer pins to the newest version and rewrite their hashes.
-//   npm run pins -- --skip pkg@x.y.z  Stop failing for that version (a newer one fails again).
+//   npm run pins -- --skip pkg@x.y.z  Stop reporting that version (a newer one is reported again).
 //
 // AMLL Core is reported only: update it by hand and test it, because its updates change rendering.
 import { readFile, writeFile } from 'node:fs/promises';
@@ -28,6 +29,12 @@ const problems = [];
 const problem = message => {
   problems.push(message);
   console.log(onCi ? `::error title=Pinned versions::${message}` : `✗ ${message}`);
+};
+// A new upstream release must not turn unrelated pull requests red, so PRs only warn about it.
+const requireLatest = args.includes('--require-latest');
+const outdated = message => {
+  if (requireLatest) return problem(message);
+  console.log(onCi ? `::warning title=Pinned versions::${message}` : `! ${message}`);
 };
 
 const parse = version => version.split('-')[0].split('.').map(Number);
@@ -143,7 +150,7 @@ for (const pin of PINS) {
   } else if (skips[pin.pkg] && !newer(latest, skips[pin.pkg])) {
     console.log(`– ${pin.pkg}@${latest} is out, skipped in scripts/version-skips.json (pinned ${current})`);
   } else {
-    problem(`${pin.pkg}@${latest} is out (pinned ${current}). Run npm run pins -- --update ${pin.pkg}, or npm run pins -- --skip ${pin.pkg}@${latest}`);
+    outdated(`${pin.pkg}@${latest} is out (pinned ${current}). Run npm run pins -- --update ${pin.pkg}, or npm run pins -- --skip ${pin.pkg}@${latest}`);
   }
 }
 
@@ -158,7 +165,7 @@ if (!amllCurrent || !/^\d+\.\d+\.\d+$/.test(amllCurrent)) {
 } else if (skips[AMLL] && !newer(amllLatest, skips[AMLL])) {
   console.log(`– ${AMLL}@${amllLatest} is out, skipped in scripts/version-skips.json (using ${amllCurrent})`);
 } else {
-  problem(`${AMLL}@${amllLatest} is out (using ${amllCurrent}). Update it by hand and test rendering, or run npm run pins -- --skip ${AMLL}@${amllLatest}`);
+  outdated(`${AMLL}@${amllLatest} is out (using ${amllCurrent}). Update it by hand and test rendering, or run npm run pins -- --skip ${AMLL}@${amllLatest}`);
 }
 
 if (updating && JSON.stringify(skips) !== JSON.stringify(await readSkips())) await writeFile(SKIPS_FILE, `${JSON.stringify(skips, null, 2)}\n`);
