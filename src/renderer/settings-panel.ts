@@ -298,6 +298,10 @@ export function closeSettings(): void {
   current?.close();
 }
 
+export function isSettingsOpen(): boolean {
+  return current !== null;
+}
+
 /** Opens the settings sheet, or focuses it when it is already open. */
 export function openSettings(actions: SettingsActions): void {
   if (current) {

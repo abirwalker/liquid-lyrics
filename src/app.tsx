@@ -13,7 +13,7 @@ import { needsUpdateNotice, usedBefore } from './storage/seen-version';
 import { defaultCache } from './storage/cache';
 import { showUpdateNotice } from './renderer/update-notice';
 import { closeJapaneseDictPrompt, showJapaneseDictPrompt } from './renderer/japanese-dict-prompt';
-import { SETTINGS_ICON, closeSettings, openSettings } from './renderer/settings-panel';
+import { SETTINGS_ICON, closeSettings, isSettingsOpen, openSettings } from './renderer/settings-panel';
 import { addProfileMenuItem } from './renderer/profile-menu';
 import type { LyricsQuery, LyricsResult } from './types/types';
 
@@ -332,8 +332,9 @@ async function main() {
         }
         const jpStatus = linderaStore.getState().status;
         if (jpStatus === 'not-downloaded') {
-          // Ask before downloading the ~45 MB Japanese dictionary, only while the lyrics view is open.
-          if (!isJapaneseDictPromptDeclined() && lyricsView.getIsVisible()) {
+          // Ask before downloading the ~45 MB Japanese dictionary, only while the lyrics view is open. Settings
+          // has its own download button, and both dialogs would close on one Escape and record a decline.
+          if (!isJapaneseDictPromptDeclined() && lyricsView.getIsVisible() && !isSettingsOpen()) {
             showJapaneseDictPrompt({
               onReady: () => {
                 const current = controller.getState();

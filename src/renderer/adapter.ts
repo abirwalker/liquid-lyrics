@@ -43,6 +43,7 @@ function swappedSegments(line: LyricsLine): LyricsSegment[] {
     // Apple leaves a kana with no sound of its own unromanized (答 kotae, え), so it joins the word before.
     if (!segment.roman && previous?.roman !== undefined) {
       previous.roman += segment.text.trim();
+      if (segment.endMs !== null && (previous.endMs === null || segment.endMs > previous.endMs)) previous.endMs = segment.endMs;
       continue;
     }
     if (segment.roman || space) segments.push({ ...segment, text: segment.roman + space, roman: segment.text.trim() });
