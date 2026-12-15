@@ -39,6 +39,9 @@ jobs:
             exit 1
           fi
       - run: npm ci
+      # Fails when a pinned file no longer matches npm; a newer release only warns here (pins.yml fails weekly).
+      - name: Check pinned romanizer and AMLL Core versions
+        run: npm run pins
       - name: Typecheck source and tests
         run: |
           npx tsc --noEmit

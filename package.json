@@ -7,6 +7,7 @@
     "build": "spicetify-creator build",
     "postbuild": "node scripts/prepare-marketplace.mjs",
     "check": "node scripts/ci-audit.mjs --source",
+    "pins": "node scripts/check-pins.mjs",
     "version": "npm run build",
     "test:lyrics": "node scripts/test-lyrics.mjs",
     "test:renderer": "node scripts/test-renderer.mjs"

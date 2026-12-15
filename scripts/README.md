@@ -16,10 +16,22 @@ Pull requests to master must pass the `Checks` and `Renderer (Chrome)` jobs. Run
 | --- | --- |
 | `npx tsc --noEmit` and `npx tsc -p tests/tsconfig.json --noEmit` | Source and test types |
 | `npm run check` | Source audit: AST, CSS and script rules (ci-audit.mjs) |
+| `npm run pins` | Romanizer pins match npm (a newer romanizer or AMLL Core release only warns) |
 | `npm run test:lyrics` | Lyrics provider adapters in headless Chrome |
 | `npm run test:renderer` | Lyrics view, full screen and controls in headless Chrome |
 
 The browser suites use an installed Chrome, Chromium or Edge; set `LYRICS_TEST_BROWSER` to its path if none is found. Output and screenshots go to `logs/adapter-tests/` and `logs/renderer-tests/`. On CI, a failing run lists every failed check in the job annotation and uploads these folders as an artifact.
+
+## Pinned downloads
+
+The romanizers and the Japanese dictionary are downloaded at runtime and run only if they match the SHA-256 pinned in `src/lyrics/romanize.ts`, `romanize-jp.ts` and `lindera-store.ts`. CI runs `npm run pins` on every pull request: it fails when a pin no longer matches npm, and only warns when a newer romanizer or AMLL Core release is out, so an upstream release never blocks unrelated changes. The weekly Pinned versions workflow (`pins.yml`) runs `npm run pins -- --require-latest`, which fails on a newer release too, so it gets noticed.
+
+| Command | Does |
+| --- | --- |
+| `npm run pins -- --update` | Moves every romanizer to its newest version and rewrites its hashes. Add a package name to update just that one. Run the tests before committing. |
+| `npm run pins -- --skip pinyin-pro@3.30.0` | Records the skip in `scripts/version-skips.json`. The warning and the weekly failure stop until a release newer than the skipped one comes out. |
+
+AMLL Core is never updated by the script, because its releases change how lyrics render. Update it in package.json by hand and test it, or skip the release.
 
 ## Choose a version
 
