@@ -162,7 +162,8 @@ export function createLinderaStore(deps: LinderaStoreDeps = {}) {
       logger.warn('[Liquid Lyrics] Could not read the saved Japanese dictionary:', error);
       return null;
     }
-    if (await matchesPin(bytes, wasmSha256)) {
+    // Only this store writes the saved copy, so one passed check covers the rest of the session.
+    if (verifiedCacheSize === bytes.byteLength || await matchesPin(bytes, wasmSha256)) {
       verifiedCacheSize = bytes.byteLength;
       return bytes;
     }
