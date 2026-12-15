@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.5.0] - 2026-12-16
+
+- Add a Settings panel to the full-screen track menu: clear saved lyrics, unmark instrumental songs, choose how romanization shows and turn on debug logging.
+- Show lyrics in English letters so you can sing along: Apple Music's own romanization when it has one, and built-in romanization for Korean, Mandarin and Cantonese.
+- Romanize Japanese too, after a one-time dictionary download from Settings that stays saved.
+- Show romanization above each line or as the main lyrics, also for lyrics without timing.
+- Find lyrics for more songs: titles with apostrophes, feature credits in the title, and co-artists written in another script.
+- Look up BiniLyrics by the song's exact recording first, so remixes and songs with the same name get the right lyrics.
+- Clicking a line or pressing Up and Down jumps there without bouncing back while Spotify catches up, and quick presses step one line each.
+- Hide interlude dots that could stay on screen after a break, and stop lyric glow and highlights getting cut off at the edges.
+- Check every romanization download against a known fingerprint before using it.
+
 ## [1.4.1] - 2026-12-10
 
 - Every Marketplace install now runs the newest Liquid Lyrics, whichever version it was installed from, so nobody gets stuck on an old release.
