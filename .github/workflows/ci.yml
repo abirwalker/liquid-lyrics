@@ -39,6 +39,9 @@ jobs:
             exit 1
           fi
       - run: npm ci
+      # Fails when a pinned romanizer or AMLL Core has a newer release that is neither updated nor skipped.
+      - name: Check pinned romanizer and AMLL Core versions
+        run: npm run pins
       - name: Typecheck source and tests
         run: |
           npx tsc --noEmit
