@@ -561,7 +561,8 @@ export class LyricsView {
     playerElement.addEventListener('keydown', (event) => {
       if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) || !this.lines.length) return;
       event.preventDefault();
-      const progress = this.getProgress();
+      // A second key press before Spotify catches up must step from the line just picked, not the old position.
+      const progress = this.pendingSeek && this.lastProgress !== null ? this.lastProgress : this.getProgress();
       let index = this.lines.length - 1;
       if (event.key === 'Home') index = 0;
       else if (event.key === 'ArrowDown') index = this.lines.findIndex((line) => line.startTime > progress + 100);
@@ -1246,11 +1247,12 @@ export class LyricsView {
     if (this.mountFrame !== null && this.lines.length > 0) return true;
     let progress = this.getProgress();
     // Spotify reports the old position for a moment after our own seek; reading it as another seek
-    // jumps the lyrics back and forth. Hold the target until Spotify catches up.
+    // jumps the lyrics back and forth. Hold the target until Spotify catches up. The match window stays
+    // small so a seek to the next line, often under a second away, isn't mistaken for having landed.
     if (this.pendingSeek) {
       const elapsed = performance.now() - this.pendingSeek.at;
       const expected = this.pendingSeek.time + (playing ? elapsed : 0);
-      if (Math.abs(progress - expected) < 1000 || elapsed > 1000) this.pendingSeek = null;
+      if (Math.abs(progress - expected) < 100 || elapsed > 1000) this.pendingSeek = null;
       else progress = Math.round(expected);
     }
     const seeking = this.lastProgress === null || Math.abs(progress - this.lastProgress) > 1000;
