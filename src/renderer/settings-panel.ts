@@ -1,5 +1,6 @@
 import { defaultCache } from '../storage/cache';
 import { clearMarkedInstrumental, countMarkedInstrumental, isMarkedInstrumental } from '../storage/instrumental-marks';
+import { lyricsFiles } from '../storage/lyrics-files';
 import { enableLLDebug, isDebugLogging } from '../utils/logger';
 import { formatMegabytes, LINDERA_WASM_BYTES, linderaStore, type JapaneseDictState } from '../lyrics/lindera-store';
 import {
@@ -26,6 +27,8 @@ export interface SettingsActions {
   applyRomanization(): void;
   /** Clears in-memory auto-romanization when the local Japanese dictionary is removed. */
   onJapaneseDictRemoved?(): void;
+  /** Asks for a lyrics file for the playing song; resolves to what happened, or null if none was picked. */
+  addLyricsFile(): Promise<{ ok: boolean; message: string } | null>;
 }
 
 let current: { sheet: HTMLElement; close: () => void } | null = null;
@@ -124,6 +127,68 @@ function instrumentalRow(actions: SettingsActions): HTMLElement {
   });
   unmark.addEventListener('blur', reset);
   return row;
+}
+
+// One row for the playing song's file and one for all of them; each refreshes the other.
+function lyricsFileRows(actions: SettingsActions): HTMLElement[] {
+  const add = actionButton('Add file');
+  const song = settingRow('Lyrics file for this song', '', add);
+  const remove = actionButton('Remove all');
+  const all = settingRow('Your lyrics files', '', remove);
+  const intro = 'Use your own TTML, LRC, SRT, WebVTT, YRC, QRC, LYS or text file for the playing song. ' +
+    'You can also drop a file on the lyrics.';
+  const describe = (count: number) => count === 0
+    ? 'No songs use a lyrics file of yours.'
+    : `${count} ${count === 1 ? 'song uses' : 'songs use'} a lyrics file of yours instead of searching.`;
+  let spotifyId = playingSpotifyId();
+  let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function show(message?: string) {
+    spotifyId = playingSpotifyId();
+    const entry = await lyricsFiles.get(spotifyId);
+    add.textContent = entry ? 'Remove' : 'Add file';
+    add.disabled = !spotifyId;
+    song.note.textContent = message ?? (!spotifyId ? 'Play a song to add a lyrics file for it.'
+      : entry ? `Using ${entry.name}. Remove it to go back to the lyrics Liquid Lyrics finds.` : intro);
+    const count = lyricsFiles.count();
+    remove.disabled = count === 0;
+    all.note.textContent = describe(count);
+  }
+  add.addEventListener('click', async () => {
+    add.disabled = true;
+    if (spotifyId && lyricsFiles.has(spotifyId)) {
+      await lyricsFiles.remove(spotifyId);
+      actions.reloadLyrics();
+      await show('Removed. The playing song is loading its lyrics again.');
+      return;
+    }
+    const outcome = await actions.addLyricsFile();
+    await show(outcome?.message);
+  });
+
+  const reset = () => {
+    clearTimeout(confirmTimer);
+    delete remove.dataset.confirm;
+    remove.textContent = 'Remove all';
+  };
+  // Like instrumental marks, the files are the user's own and can't be restored, so this takes a second click.
+  remove.addEventListener('click', async () => {
+    if (remove.dataset.confirm === undefined) {
+      remove.dataset.confirm = '';
+      remove.textContent = 'Click again';
+      confirmTimer = setTimeout(reset, CONFIRM_MS);
+      return;
+    }
+    reset();
+    const playingHadFile = lyricsFiles.has(playingSpotifyId());
+    remove.disabled = true;
+    await lyricsFiles.clear();
+    if (playingHadFile) actions.reloadLyrics();
+    await show();
+  });
+  remove.addEventListener('blur', reset);
+  void show();
+  return [song.row, all.row];
 }
 
 function switchControl(isOn: () => boolean, setOn: (on: boolean) => void): HTMLButtonElement {
@@ -331,7 +396,7 @@ export function openSettings(actions: SettingsActions): void {
   const body = document.createElement('div');
   body.className = 'll-settings-body';
   body.append(
-    group('Lyrics', savedLyricsRow(actions), instrumentalRow(actions)),
+    group('Lyrics', savedLyricsRow(actions), instrumentalRow(actions), ...lyricsFileRows(actions)),
     group('Romanization', ...romanizationRows(actions, fn => cleanups.push(fn))),
     group('About',
       settingRow("What's new", `Changes in version ${actions.version}`, whatsNew).row,

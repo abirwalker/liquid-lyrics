@@ -129,6 +129,8 @@ Then delete `liquid-lyrics.js` from your Extensions folder.
 
 Liquid Lyrics checks BiniLyrics and LyricsPlus first. If neither returns synced lyrics, it tries Spotify, AMLL, and LRCLIB. Word timing takes priority over line timing, with plain text as the last resort. Availability depends on the recording, so some songs won't have word-by-word highlighting.
 
+You can also use your own lyrics for a song. Drop a file on the lyrics view, or choose **Add lyrics file** in the full-screen menu or **Add file** in Liquid Lyrics settings. It reads TTML (including files from AMLL's tools), LRC and enhanced LRC, SRT, WebVTT, YRC, QRC, LYS and plain text. Your file is saved for that song and shows instead of the lyrics Liquid Lyrics finds, until you remove it.
+
 ## Changelog
 
 See the [changelog](Extension/CHANGELOG.md) for release notes.

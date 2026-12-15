@@ -7,7 +7,7 @@ import { isAutoRomanizeOn, romanizationDisplay, type RomanizationDisplay } from 
 import { getSongwriters, isRecord } from '../types/types';
 import { TrackPanel } from './track-panel';
 import { FullscreenControls } from './fullscreen-controls';
-import type { InstrumentalToggle } from './track-actions';
+import type { InstrumentalToggle, LyricsFileMenu } from './track-actions';
 import { getNoLyricsMessage, resetNoLyricsMessage } from '../storage/no-lyrics';
 import { logger } from '../utils/logger';
 
@@ -17,6 +17,7 @@ const PROVIDER_CREDITS = new Map([
   ['spotify', 'Spotify'],
   ['amll', 'AMLL'],
   ['lrclib', 'LRCLIB'],
+  ['file', 'your lyrics file'],
 ]);
 
 const LYRIC_ALIGN_POSITION = 0.35;
@@ -480,6 +481,8 @@ export interface LyricsViewCallbacks {
   onVisibilityChange: (visible: boolean) => void;
   /** Without it, the full-screen menu has no Settings item. */
   onOpenSettings?: () => void;
+  /** A lyrics file dropped on the view; without it, dropping a file does nothing. */
+  onDropFile?: (file: File) => void;
 }
 
 export class LyricsView {
@@ -488,6 +491,7 @@ export class LyricsView {
   private returnToMain = false;
   private fullscreenControls: FullscreenControls | null = null;
   private instrumentalToggle: InstrumentalToggle | null = null;
+  private lyricsFileMenu: LyricsFileMenu | null = null;
   private fullscreenTrigger: HTMLElement | null = null;
   private rootOverflow = '';
   private bodyOverflow = '';
@@ -604,6 +608,18 @@ export class LyricsView {
       }
     }, { signal: this.events.signal });
     this.reducedMotion.addEventListener('change', () => this.applyMotionPreference(), { signal: this.events.signal });
+    // Without preventDefault on dragover, Spotify's page would open a dropped file in place of the app.
+    this.overlay.addEventListener('dragover', (event) => {
+      if (!this.callbacks.onDropFile || !event.dataTransfer?.types.includes('Files')) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+    }, { signal: this.events.signal });
+    this.overlay.addEventListener('drop', (event) => {
+      const file = event.dataTransfer?.files[0];
+      if (!this.callbacks.onDropFile || !file) return;
+      event.preventDefault();
+      this.callbacks.onDropFile(file);
+    }, { signal: this.events.signal });
 
     // The paused loop sleeps; these are the inputs that can move lines before the next poll.
     for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const) {
@@ -649,6 +665,11 @@ export class LyricsView {
   public setInstrumentalToggle(toggle: InstrumentalToggle | null) {
     this.instrumentalToggle = toggle;
     if (this.fullscreenControls) this.fullscreenControls.trackActions.instrumentalToggle = toggle;
+  }
+
+  public setLyricsFileMenu(menu: LyricsFileMenu | null) {
+    this.lyricsFileMenu = menu;
+    if (this.fullscreenControls) this.fullscreenControls.trackActions.lyricsFile = menu;
   }
 
   public setLyrics(result: LyricsResult | null) {
@@ -971,6 +992,7 @@ export class LyricsView {
     this.trackPanel.setFullscreen(true);
     this.fullscreenControls = new FullscreenControls(() => this.exitFullscreen());
     this.fullscreenControls.trackActions.instrumentalToggle = this.instrumentalToggle;
+    this.fullscreenControls.trackActions.lyricsFile = this.lyricsFileMenu;
     this.fullscreenControls.trackActions.openSettings = this.callbacks.onOpenSettings ?? null;
     this.trackPanel.element.append(this.fullscreenControls.element);
     this.overlay.append(this.fullscreenControls.exitButton, this.fullscreenControls.volume, this.fullscreenControls.trackActions.feedback);
