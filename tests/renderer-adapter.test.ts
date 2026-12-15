@@ -370,8 +370,8 @@ function runAdapterTests() {
   const silent = convertToAmllLines({ ...romanized, lines: [{ text: '答え', timing: 'word', startMs: 0, endMs: 2000, agent: null,
     roman: 'kotae', segments: [{ text: '答', startMs: 0, endMs: 1000, role: null, roman: 'kotae' },
       { text: 'え', startMs: 1000, endMs: 2000, role: null, roman: '' }] }] }, { position: 'below', swap: true });
-  assert.deepEqual(silent[0].words.map(word => [word.word, word.romanWord]), [['kotae', '答え']],
-    'a kana with empty romanization joins the word before it');
+  assert.deepEqual(silent[0].words.map(word => [word.word, word.romanWord, word.endTime]), [['kotae', '答え', 2000]],
+    'a kana with empty romanization joins the word before it and keeps its end time');
   const spaced = convertToAmllLines({ ...romanized, lines: [{ ...romanized.lines[0], text: '君 の', roman: 'kimi no',
     segments: [romanized.lines[0].segments[0], { text: ' ', startMs: null, endMs: null, role: null }, romanized.lines[0].segments[1]] }] },
   { position: 'replace', swap: false });
