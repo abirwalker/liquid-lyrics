@@ -463,6 +463,33 @@ try {
   assert.equal(staleSeek.target, 10000, 'keyboard seek leaves the intro');
   assert.ok(staleSeek.times.every(time => time >= 9000), `line seek does not jump back to the old position: ${staleSeek.times.slice(0, 6)}`);
   assert.ok(staleSeek.phase === 'idle' && staleSeek.opacity === 0, `intro dots are hidden after the seek: ${staleSeek.phase} ${staleSeek.opacity}`);
+  // A seek to the next line, under a second away, must not count as landed while Spotify still reports the old spot.
+  const shortSeek = await evaluate(`(async () => {
+    fixture.setProgress(12500);
+    await new Promise(r => setTimeout(r, 100));
+    const player = fixture.view.player, times = [], setTime = player.setCurrentTime.bind(player);
+    player.setCurrentTime = (time, seek) => { times.push(time); return setTime(time, seek); };
+    fixture.setSeekLag(300);
+    document.querySelector('.ll-player').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await new Promise(r => setTimeout(r, 600));
+    fixture.setSeekLag(0);
+    player.setCurrentTime = setTime;
+    return { target: fixture.seeks.at(-1), times };
+  })()`);
+  assert.equal(shortSeek.target, 13000, 'keyboard seek picks the next line');
+  assert.ok(shortSeek.times.every(time => time >= 12950), `short line seek does not jump back: ${shortSeek.times.slice(0, 6)}`);
+  // Two quick presses step two lines, even before Spotify reports the first seek.
+  const doubleStep = await evaluate(`(async () => {
+    fixture.setProgress(10500);
+    await new Promise(r => setTimeout(r, 100));
+    fixture.setSeekLag(400);
+    const key = () => document.querySelector('.ll-player').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    key(); await new Promise(r => setTimeout(r, 50)); key();
+    await new Promise(r => setTimeout(r, 600));
+    fixture.setSeekLag(0);
+    return fixture.seeks.slice(-2);
+  })()`);
+  assert.deepEqual(doubleStep, [13000, 16000], `two quick Down presses step two lines: ${doubleStep}`);
   // An old position landing just before the intro ends restarts the dots mid-fade with no time left;
   // AMLL then marks them idle without hiding them.
   await evaluate('fixture.setProgress(2000)');
