@@ -1,6 +1,6 @@
 import { fetchLyrics } from '../src/lyrics/chain';
 import { fromEnhancedLRC, fromLYS, fromQRC, fromSubtitles, fromYRC, parseLyricsFile, USER_FILE_SOURCE } from '../src/lyrics/file-formats';
-import { importLyricsFile } from '../src/renderer/lyrics-file';
+import { importLyricsFile, importPastedLyrics } from '../src/renderer/lyrics-file';
 import { LyricsCache } from '../src/storage/cache';
 import { isMarkedInstrumental, setMarkedInstrumental } from '../src/storage/instrumental-marks';
 import { createLyricsFileStore } from '../src/storage/lyrics-files';
@@ -134,6 +134,11 @@ export async function runLyricsFileChecks() {
     check(!empty.ok && (await store.get('importTrack'))?.name === 'disk.lrc', 'An unreadable file keeps the earlier one');
     const huge = await importLyricsFile(new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'huge.lrc'), 'importTrack', 5000, store);
     check(!huge.ok && huge.message.includes('too big'), 'Files over the size limit are refused before reading');
+    const pasted = await importPastedLyrics('[00:01.00]<00:01.00>Pasted <00:01.50>words<00:02.00>\n', 'pasteTrack', 5000, store);
+    check(pasted.ok && pasted.message.includes('word by word') && (await store.get('pasteTrack'))?.name === 'Pasted lyrics',
+      'Pasted lyrics save like a file');
+    const blank = await importPastedLyrics('   \n', 'pasteTrack', 5000, store);
+    check(!blank.ok && (await store.get('pasteTrack'))?.format === 'enhanced-lrc', 'Blank pasted text keeps the earlier lyrics');
   } finally {
     globalThis.fetch = originalFetch;
     setMarkedInstrumental('fileTrack', false);

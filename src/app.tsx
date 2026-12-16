@@ -7,7 +7,8 @@ import { detectRomanizeLanguages, needsJapaneseDictionary, needsRomanization, ro
 import { createLyricsController, initPlayerListener } from './player/listener';
 import { fetchSpotifySongwriters } from './player/credits';
 import { LyricsView } from './renderer/lyrics-view';
-import { importLyricsFile, pickLyricsFile, type LyricsFileOutcome } from './renderer/lyrics-file';
+import { importLyricsFile, importPastedLyrics, pickLyricsFile, type LyricsFileOutcome } from './renderer/lyrics-file';
+import { showLyricsFileSheet } from './renderer/lyrics-file-sheet';
 import { MARKED_INSTRUMENTAL_SOURCE, setMarkedInstrumental } from './storage/instrumental-marks';
 import { lyricsFiles } from './storage/lyrics-files';
 import { isAutoRomanizeOn, isJapaneseDictPromptDeclined, isRomanizationOn } from './storage/romanization-setting';
@@ -425,10 +426,34 @@ async function main() {
     } : null);
     lyricsView.setLyricsFileMenu(spotifyId ? {
       hasFile: lyricsFiles.has(spotifyId),
-      add: () => void addLyricsFile(),
+      add: () => openLyricsFileSheet(),
       remove: () => void removeLyricsFile(spotifyId),
     } : null);
   });
+
+  // Errors stay on the sheet so the user can try another file; only success reaches a notification.
+  function openLyricsFileSheet() {
+    const { item, query } = controller.getState();
+    const spotifyId = query?.spotifyId;
+    if (!spotifyId) {
+      spicetify.showNotification('Play a song first, then add a lyrics file for it.', true);
+      return;
+    }
+    const finish = (outcome: LyricsFileOutcome) => {
+      if (outcome.ok) {
+        spicetify.showNotification(outcome.message);
+        if (controller.getState().query?.spotifyId === spotifyId) void controller.refetch(item, false);
+      }
+      return outcome;
+    };
+    void lyricsFiles.get(spotifyId).then(entry => showLyricsFileSheet({
+      songLabel: `${query.song} by ${query.artist}`,
+      currentFile: entry?.name ?? null,
+      importFile: async file => finish(await importLyricsFile(file, spotifyId, query.durationMs)),
+      importText: async text => finish(await importPastedLyrics(text, spotifyId, query.durationMs)),
+      remove: () => removeLyricsFile(spotifyId),
+    }));
+  }
 
   // The file belongs to the song that was playing when the user chose it, even if the song changes while it reads.
   async function addLyricsFile(file?: File | null): Promise<LyricsFileOutcome | null> {

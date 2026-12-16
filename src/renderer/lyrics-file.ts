@@ -50,11 +50,35 @@ export async function importLyricsFile(
   } catch {
     return { ok: false, message: `Couldn't open ${file.name}. Try saving it again.` };
   }
-  const parsed = parseLyricsFile(file.name, text, durationMs);
-  if (!parsed) return { ok: false, message: `Couldn't find lyrics in ${file.name}. ${READABLE}` };
-  const saved = await store.set({ spotifyId, name: file.name, format: parsed.format, result: parsed.result, savedAt: Date.now() });
-  if (!saved) return { ok: false, message: "Couldn't save the lyrics file. Spotify may be out of storage space." };
+  return saveLyrics(file.name, file.name, text, spotifyId, durationMs, store);
+}
+
+/** Saves lyrics pasted as text for one song, the same way as a file. */
+export async function importPastedLyrics(
+  text: string,
+  spotifyId: string,
+  durationMs?: number,
+  store: LyricsFileStore = lyricsFiles,
+): Promise<LyricsFileOutcome> {
+  if (new Blob([text]).size > MAX_LYRICS_FILE_BYTES) {
+    return { ok: false, message: `The pasted text is too long for lyrics. ${READABLE}` };
+  }
+  return saveLyrics('Pasted lyrics', 'the pasted text', text, spotifyId, durationMs, store);
+}
+
+async function saveLyrics(
+  name: string,
+  label: string,
+  text: string,
+  spotifyId: string,
+  durationMs: number | undefined,
+  store: LyricsFileStore,
+): Promise<LyricsFileOutcome> {
+  const parsed = parseLyricsFile(name, text, durationMs);
+  if (!parsed) return { ok: false, message: `Couldn't find lyrics in ${label}. ${READABLE}` };
+  const saved = await store.set({ spotifyId, name, format: parsed.format, result: parsed.result, savedAt: Date.now() });
+  if (!saved) return { ok: false, message: "Couldn't save the lyrics. Spotify may be out of storage space." };
   // A file means the song has lyrics after all, so a mark would only hide it later.
   setMarkedInstrumental(spotifyId, false);
-  return { ok: true, message: `Using ${file.name} for this song (${LYRICS_FILE_FORMAT_NAMES[parsed.format]}, ${timingName(parsed.result)}).` };
+  return { ok: true, message: `Using ${label} for this song (${LYRICS_FILE_FORMAT_NAMES[parsed.format]}, ${timingName(parsed.result)}).` };
 }

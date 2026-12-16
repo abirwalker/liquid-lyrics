@@ -503,6 +503,92 @@
   gap: 10px;
   margin-top: 18px;
 }
+.ll-lyrics-file {
+  width: min(460px, 100%);
+  padding: 22px 22px 18px;
+  font-size: 14px;
+}
+.ll-lyrics-file-song {
+  margin: 2px 0 0;
+  padding-right: 40px;
+  color: rgb(255 255 255 / 64%);
+}
+.ll-lyrics-file-current {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 8px 8px 8px 14px;
+  border-radius: 14px;
+  background: rgb(255 255 255 / 8%);
+}
+.ll-lyrics-file-current[hidden] { display: none; }
+.ll-lyrics-file-current span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ll-lyrics-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  margin-top: 14px;
+  padding: 22px 16px;
+  border: 1.5px dashed rgb(255 255 255 / 30%);
+  border-radius: 16px;
+  background: rgb(255 255 255 / 5%);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+.ll-lyrics-drop:hover:not(:disabled),
+.ll-lyrics-drop-active {
+  border-color: rgb(255 255 255 / 65%);
+  background: rgb(255 255 255 / 12%);
+}
+.ll-lyrics-drop:disabled { opacity: 0.6; cursor: default; }
+.ll-lyrics-drop strong { font-size: 15px; }
+.ll-lyrics-drop span { color: rgb(255 255 255 / 70%); }
+.ll-lyrics-drop .ll-lyrics-drop-formats {
+  margin-top: 6px;
+  color: rgb(255 255 255 / 50%);
+  font-size: 12px;
+}
+/* Monospace so pasted LRC timestamps line up and are easy to check before saving. */
+.ll-lyrics-paste {
+  display: block;
+  width: 100%;
+  min-height: 92px;
+  max-height: 200px;
+  box-sizing: border-box;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: rgb(0 0 0 / 24%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%);
+  color: #fff;
+  font: 13px/1.45 ui-monospace, Consolas, monospace;
+  resize: vertical;
+}
+.ll-lyrics-paste::placeholder {
+  color: rgb(255 255 255 / 50%);
+  font-family: inherit;
+}
+.ll-lyrics-paste:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+.ll-lyrics-file-status {
+  margin: 10px 0 0;
+  color: #ffb4a8;
+}
+.ll-lyrics-file-status[hidden] { display: none; }
 .ll-settings-switch {
   position: relative;
   flex: none;
