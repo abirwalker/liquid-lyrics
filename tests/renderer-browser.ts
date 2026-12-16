@@ -241,7 +241,7 @@ Object.assign(window, { fixture: {
   view, fixture, spotifyInterludeFixture, backgroundFixture, overlappingTaggedBackingFixture, bracketFixture, sunflowerFixture, standaloneBackingFixture,
   forwardBackingFixture, rockabyeShapeFixture, pausedBackingFixture, emphasisFixture, romanizedFixture,
   measure, seeks, visibility, closeSettings,
-  openSettings: () => openSettings({ version: '1.0.0', reloadLyrics: () => {}, showWhatsNew: () => {}, applyRomanization: () => view.refreshRomanization() }),
+  openSettings: () => openSettings({ version: '1.0.0', reloadLyrics: () => {}, showWhatsNew: () => {}, applyRomanization: () => view.refreshRomanization(), addLyricsFile: async () => null }),
   setSeekLag: (ms: number) => { seekLagMs = ms; },
   setProgress: (time: number) => { progress = time; autoAdvanceBase = time; autoAdvanceStart = performance.now(); },
   setAutoAdvance: (enabled: boolean) => {

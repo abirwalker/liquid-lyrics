@@ -59,6 +59,7 @@ export class TrackPanel {
   private artworkLoading = false;
   private hasTitle = false;
   private overlay: HTMLElement;
+  private onLayout: (visible: boolean) => void;
   private resizeObserver = new ResizeObserver(() => this.schedule());
   private observer = new MutationObserver(records => {
     const panel = document.getElementById('Desktop_PanelContainer_Id');
@@ -80,8 +81,10 @@ export class TrackPanel {
     })) this.schedule();
   });
 
-  constructor(overlay: HTMLElement) {
+  /** onLayout hears whether the panel shows, after each layout pass. */
+  constructor(overlay: HTMLElement, onLayout: (visible: boolean) => void) {
     this.overlay = overlay;
+    this.onLayout = onLayout;
     this.element.className = 'll-track-panel';
     this.element.setAttribute('aria-label', 'Current track');
     this.element.hidden = true;
@@ -200,6 +203,7 @@ export class TrackPanel {
         this.cover.removeAttribute('role');
         this.cover.removeAttribute('aria-label');
       }
+      this.onLayout(visible);
     });
   }
 

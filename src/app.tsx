@@ -7,7 +7,10 @@ import { detectRomanizeLanguages, needsJapaneseDictionary, needsRomanization, ro
 import { createLyricsController, initPlayerListener } from './player/listener';
 import { fetchSpotifySongwriters } from './player/credits';
 import { LyricsView } from './renderer/lyrics-view';
+import { importLyricsFile, importPastedLyrics, pickLyricsFile, type LyricsFileOutcome } from './renderer/lyrics-file';
+import { showLyricsFileSheet } from './renderer/lyrics-file-sheet';
 import { MARKED_INSTRUMENTAL_SOURCE, setMarkedInstrumental } from './storage/instrumental-marks';
+import { lyricsFiles } from './storage/lyrics-files';
 import { isAutoRomanizeOn, isJapaneseDictPromptDeclined, isRomanizationOn } from './storage/romanization-setting';
 import { needsUpdateNotice, usedBefore } from './storage/seen-version';
 import { defaultCache } from './storage/cache';
@@ -146,7 +149,8 @@ async function main() {
     }
     toggleElement?.focus();
   };
-  const lyricsView = new LyricsView({ onClose: closeLyrics, onVisibilityChange: updateButtonState, onOpenSettings: openSettingsPanel });
+  const lyricsView = new LyricsView({ onClose: closeLyrics, onVisibilityChange: updateButtonState, onOpenSettings: openSettingsPanel,
+    onDropFile: file => void addLyricsFile(file) });
   teardown.push(() => lyricsView.dispose());
 
   let onLyricsViewShown: (() => void) | null = null;
@@ -420,7 +424,57 @@ async function main() {
         void controller.refetch(state.item, false);
       },
     } : null);
+    lyricsView.setLyricsFileMenu(spotifyId ? {
+      hasFile: lyricsFiles.has(spotifyId),
+      add: () => openLyricsFileSheet(),
+      remove: () => void removeLyricsFile(spotifyId),
+    } : null);
   });
+
+  // Errors stay on the sheet so the user can try another file; only success reaches a notification.
+  function openLyricsFileSheet() {
+    const { item, query } = controller.getState();
+    const spotifyId = query?.spotifyId;
+    if (!spotifyId) {
+      spicetify.showNotification('Play a song first, then add a lyrics file for it.', true);
+      return;
+    }
+    const finish = (outcome: LyricsFileOutcome) => {
+      if (outcome.ok) {
+        spicetify.showNotification(outcome.message);
+        if (controller.getState().query?.spotifyId === spotifyId) void controller.refetch(item, false);
+      }
+      return outcome;
+    };
+    void lyricsFiles.get(spotifyId).then(entry => showLyricsFileSheet({
+      songLabel: `${query.song} by ${query.artist}`,
+      currentFile: entry?.name ?? null,
+      importFile: async file => finish(await importLyricsFile(file, spotifyId, query.durationMs)),
+      importText: async text => finish(await importPastedLyrics(text, spotifyId, query.durationMs)),
+      remove: () => removeLyricsFile(spotifyId),
+    }));
+  }
+
+  // The file belongs to the song that was playing when the user chose it, even if the song changes while it reads.
+  async function addLyricsFile(file?: File | null): Promise<LyricsFileOutcome | null> {
+    const { item, query } = controller.getState();
+    const spotifyId = query?.spotifyId;
+    if (!spotifyId) {
+      spicetify.showNotification('Play a song first, then add a lyrics file for it.', true);
+      return null;
+    }
+    file ??= await pickLyricsFile();
+    if (!file) return null;
+    const outcome = await importLyricsFile(file, spotifyId, query.durationMs);
+    spicetify.showNotification(outcome.message, !outcome.ok);
+    if (outcome.ok && controller.getState().query?.spotifyId === spotifyId) void controller.refetch(item, false);
+    return outcome;
+  }
+
+  async function removeLyricsFile(spotifyId: string) {
+    await lyricsFiles.remove(spotifyId);
+    if (controller.getState().query?.spotifyId === spotifyId) void controller.refetch(controller.getState().item, false);
+  }
 
   if (isDev && typeof window !== 'undefined') {
     window.refetchLyrics = () =>
@@ -433,6 +487,7 @@ async function main() {
       version,
       reloadLyrics: () => void controller.refetch(controller.getState().item ?? spicetify.Player.data?.item, false),
       showWhatsNew: () => void whatsNewWithRefresh().then(remove => teardown.push(remove)),
+      addLyricsFile: () => addLyricsFile(),
       applyRomanization: () => {
         lyricsView.refreshRomanization();
         const { result, query } = controller.getState();

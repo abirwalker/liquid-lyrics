@@ -9,6 +9,7 @@ import { createSpotifyLyricsProvider, isSpotifyInterludeText } from './providers
 import { ProviderUnavailable } from './providers/request';
 import { defaultCache } from '../storage/cache';
 import { isMarkedInstrumental, markedInstrumentalResult } from '../storage/instrumental-marks';
+import { lyricsFiles, type LyricsFileStore } from '../storage/lyrics-files';
 import { cleanTitle, getPrimaryArtist, createCleanQuery } from './cleaner';
 import { lookupSpotifyIsrc, type IsrcResolver } from '../player/isrc';
 
@@ -106,7 +107,14 @@ export async function fetchLyrics(
   signal?: AbortSignal,
   cache = defaultCache,
   resolveIsrc: IsrcResolver = lookupSpotifyIsrc,
+  files: LyricsFileStore = lyricsFiles,
 ): Promise<LyricsResult | null> {
+  // The user's own file wins over everything, and is never cached: it is already saved apart.
+  if (!query.probeAll && files.has(query.spotifyId)) {
+    const file = await files.get(query.spotifyId);
+    if (signal?.aborted) return null;
+    if (file) return file.result;
+  }
   if (!query.probeAll && isMarkedInstrumental(query.spotifyId)) return markedInstrumentalResult();
   const { primary, fallback } = createProviderTiers(query);
   const providers = [...primary, ...fallback];

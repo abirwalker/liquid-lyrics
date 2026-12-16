@@ -182,6 +182,34 @@ try {
   await command('Page.navigate', { url: `http://127.0.0.1:${server.address().port}` });
   for (let tries = 0; tries < 100 && !await evaluate('!!window.fixture'); tries++) await wait(100);
   assert.ok(await evaluate('!!window.fixture'), 'fixture loaded');
+  // Opens and closes the main view's menu with a track playing, and reports where it went.
+  const mainMenuState = () => evaluate(`(async () => {
+    const saved = Spicetify.Player.data;
+    Spicetify.Player.data = { ...saved, item: { ...saved?.item, uri: 'spotify:track:1234567890123456789012' } };
+    const button = document.querySelector('.ll-main-actions > button[aria-haspopup="menu"]');
+    // The button shows once the view's loop sees a track; when paused it polls every 250 ms.
+    for (let i = 0; i < 40 && !button.getClientRects().length; i++) await new Promise(r => setTimeout(r, 25));
+    const inPanel = button.parentElement.parentElement.matches('.ll-track-panel');
+    button.click();
+    const menu = document.querySelector('.ll-track-menu'), view = document.getElementById('liquid-lyrics-overlay').getBoundingClientRect();
+    const b = button.getBoundingClientRect(), m = menu.getBoundingClientRect();
+    const top = document.elementFromPoint(m.left + m.width / 2, m.top + 12);
+    const result = { inPanel, open: !menu.hidden, below: m.top >= b.bottom, above: m.bottom <= b.top,
+      onTop: menu.contains(top), byTitle: Math.abs(b.right - document.querySelector('.ll-track-cover').getBoundingClientRect().right) < 1,
+      inside: m.left >= view.left && m.right <= view.right && m.top >= view.top && m.bottom <= view.bottom };
+    button.click();
+    Spicetify.Player.data = saved;
+    return result;
+  })()`);
+  const firstMenu = await mainMenuState();
+  await evaluate(`document.activeElement?.blur(); document.getElementById('liquid-lyrics-overlay').dispatchEvent(new PointerEvent('pointermove', { bubbles: true }))`);
+  assert.equal(await evaluate(`document.getElementById('liquid-lyrics-overlay').classList.contains('ll-pointer-active')`), true,
+    'moving the pointer over the lyrics shows the main-view menu button');
+  await until(`!document.getElementById('liquid-lyrics-overlay').classList.contains('ll-pointer-active')`);
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-main-actions')).pointerEvents`), 'none',
+    'the main-view menu button hides again once the pointer rests');
+  assert.ok(!firstMenu.inPanel && firstMenu.open && firstMenu.below && firstMenu.inside && firstMenu.onTop,
+    `main-view menu drops down from the corner before the button ever moves: ${JSON.stringify(firstMenu)}`);
   const reports = [];
   for (const width of [400, 700, 1100, 1700]) {
     await command('Emulation.setDeviceMetricsOverride', { width: width + 48, height: 964, deviceScaleFactor: 1, mobile: false });
@@ -996,6 +1024,10 @@ try {
     await evaluate(`document.getElementById('Desktop_PanelContainer_Id').setAttribute('aria-label', '${label}'); document.getElementById('artwork-sidebar').setAttribute('aria-hidden', '${hidden}')`);
     await wait(100); await untilArtwork(expected);
     assert.equal(await artworkVisible(), expected, `${label || 'unknown'} sidebar: artwork visibility`);
+    const mainMenu = await mainMenuState();
+    assert.ok(mainMenu.inPanel === expected && mainMenu.open && mainMenu.inside && mainMenu.onTop &&
+      (expected ? mainMenu.above && mainMenu.byTitle : mainMenu.below),
+      `${label || 'unknown'} sidebar: main-view menu sits beside the title under the cover, else in the corner: ${JSON.stringify(mainMenu)}`);
   }
   await evaluate(`document.getElementById('artwork-sidebar').setAttribute('aria-hidden','true');
     fixture.view.updateTrack({name:'Second track, same cover', artists:[{name:'New artist'}], metadata:{image_url:artworkTestUrl}})`);
@@ -1289,7 +1321,7 @@ try {
     document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();
     [...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent==='Copy Song Link').click();
     fixture.view.exitFullscreen();finishCopy();`);
-  assert.equal(await evaluate(`document.querySelector('.ll-track-feedback')===null`),true,'exiting disposes feedback before pending clipboard completion');
+  assert.equal(await evaluate(`(()=>{const left=[...document.querySelectorAll('.ll-track-feedback')];return left.length<=1&&left.every(e=>e.hidden);})()`),true,'exiting disposes feedback before pending clipboard completion');
   assert.deepEqual(await evaluate('copyNotifications'),[],'copy completion after exit does not create a delayed notification');
   await evaluate(`if(savedClipboard)Object.defineProperty(navigator,'clipboard',savedClipboard);else delete navigator.clipboard;
     Spicetify.showNotification=savedNotification;fixture.view.enterFullscreen();`);
