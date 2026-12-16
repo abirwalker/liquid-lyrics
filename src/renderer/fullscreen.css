@@ -242,6 +242,51 @@
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%), var(--ll-glass-shadow), 0 16px 36px rgb(0 0 0 / 28%);
   animation: ll-track-menu-open 180ms cubic-bezier(0.2, 0, 0, 1);
 }
+/* Above the lyrics layout, which would otherwise paint the cover over the menu. */
+.ll-main-menu { z-index: 5; }
+.ll-track-menu[data-placement="below-end"] {
+  top: calc(var(--ll-menu-y, 0px) + 8px);
+  right: var(--ll-menu-right, 0px);
+  bottom: auto;
+  left: auto;
+  transform: none;
+  animation-name: ll-track-menu-drop;
+}
+@keyframes ll-track-menu-drop {
+  from { opacity: 0; translate: 0 -4px; }
+  to { opacity: 1; translate: 0 0; }
+}
+/* Outside full screen the player bar has the heart, so only the menu button shows. It appears while
+   the pointer moves over the lyrics (lyrics-view.ts sets ll-pointer-active) and stays while it is
+   hovered, focused or open, so it never sits over the lyrics on its own. */
+.ll-main-actions {
+  top: 16px;
+  right: 16px;
+  z-index: 4;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+/* Keyboard focus only: a mouse click leaves focus on the button, which would keep it up for good. */
+.ll-pointer-active .ll-main-actions,
+.ll-main-actions:hover,
+.ll-main-actions:has(:focus-visible),
+.ll-main-actions:has(> [aria-expanded="true"]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.ll-main-actions > button {
+  width: 32px;
+  height: 32px;
+}
+/* Beside the title, at the cover's right edge, like the full-screen buttons (.ll-track-actions);
+   the title and artist lines keep clear of the 32px button with an 8px gap. */
+.ll-track-panel:has(> .ll-main-actions) { position: relative; }
+.ll-track-panel > .ll-main-actions {
+  top: calc(var(--ll-cover-size) + max(12px, 4.4cqw));
+  right: 0;
+}
+.ll-track-panel:has(> .ll-main-actions) :is(.ll-track-title, .ll-track-artist) { padding-inline-end: 40px; }
 /* Shown once after an update, centred over whichever Spotify page is open, so it covers no single
    panel. Same text glass as the track menu; only the list scrolls, so the actions stay in view. */
 .ll-update-backdrop,

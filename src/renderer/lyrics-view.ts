@@ -7,7 +7,7 @@ import { isAutoRomanizeOn, romanizationDisplay, type RomanizationDisplay } from 
 import { getSongwriters, isRecord } from '../types/types';
 import { TrackPanel } from './track-panel';
 import { FullscreenControls } from './fullscreen-controls';
-import type { InstrumentalToggle, LyricsFileMenu } from './track-actions';
+import { TrackActions, type InstrumentalToggle, type LyricsFileMenu } from './track-actions';
 import { getNoLyricsMessage, resetNoLyricsMessage } from '../storage/no-lyrics';
 import { logger } from '../utils/logger';
 
@@ -24,6 +24,7 @@ const LYRIC_ALIGN_POSITION = 0.35;
 const CREDITS_END_POSITION = 0.7;
 const SKELETON_LINE_COUNT = 5;
 const IDLE_POLL_MS = 250;
+const MAIN_ACTIONS_SHOW_MS = 2000;
 // AMLL's seek spring is underdamped, so mass sets the overshoot: ~3% at 1.1, ~5% at 1.3.
 // 1.1 is a touch softer than AMLL's 0.9 without bouncing on line changes; the entry animation bounces.
 // Long seeks are critically damped: overshoot scales with distance, so a jump across a song flew
@@ -490,6 +491,8 @@ export class LyricsView {
   private fullscreen = false;
   private returnToMain = false;
   private fullscreenControls: FullscreenControls | null = null;
+  private mainActions = new TrackActions({ like: false });
+  private trackPanelShown = false;
   private instrumentalToggle: InstrumentalToggle | null = null;
   private lyricsFileMenu: LyricsFileMenu | null = null;
   private fullscreenTrigger: HTMLElement | null = null;
@@ -511,6 +514,8 @@ export class LyricsView {
   private hostPosition = '';
   private changedHostPosition = false;
   private mountTimer: ReturnType<typeof setTimeout> | null = null;
+  private pointerIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastPointerMove = 0;
   private mountFrame: number | null = null;
   private mountAttempts = 0;
   private requestedOpen = false;
@@ -542,9 +547,17 @@ export class LyricsView {
     layout.className = 'll-layout';
     const lyricStage = document.createElement('div');
     lyricStage.className = 'll-lyric-stage';
-    this.trackPanel = new TrackPanel(this.overlay);
+    this.trackPanel = new TrackPanel(this.overlay, shown => {
+      if (this.fullscreen) return;
+      this.trackPanelShown = shown;
+      this.placeMainActions();
+    });
     layout.append(this.trackPanel.element, lyricStage);
-    this.overlay.append(layout);
+    this.mainActions.element.classList.add('ll-main-actions');
+    this.mainActions.menu.classList.add('ll-main-menu');
+    this.mainActions.openSettings = callbacks.onOpenSettings ?? null;
+    this.overlay.append(layout, ...this.mainActionParts());
+    this.placeMainActions();
 
     this.player = new CreditsLyricPlayer();
     this.applyMotionPreference();
@@ -608,6 +621,8 @@ export class LyricsView {
       }
     }, { signal: this.events.signal });
     this.reducedMotion.addEventListener('change', () => this.applyMotionPreference(), { signal: this.events.signal });
+    this.overlay.addEventListener('pointermove', this.onPointerMove, { passive: true, signal: this.events.signal });
+    this.overlay.addEventListener('pointerleave', this.hideMainActions, { signal: this.events.signal });
     // Without preventDefault on dragover, Spotify's page would open a dropped file in place of the app.
     this.overlay.addEventListener('dragover', (event) => {
       if (!this.callbacks.onDropFile || !event.dataTransfer?.types.includes('Files')) return;
@@ -664,11 +679,13 @@ export class LyricsView {
 
   public setInstrumentalToggle(toggle: InstrumentalToggle | null) {
     this.instrumentalToggle = toggle;
+    this.mainActions.instrumentalToggle = toggle;
     if (this.fullscreenControls) this.fullscreenControls.trackActions.instrumentalToggle = toggle;
   }
 
   public setLyricsFileMenu(menu: LyricsFileMenu | null) {
     this.lyricsFileMenu = menu;
+    this.mainActions.lyricsFile = menu;
     if (this.fullscreenControls) this.fullscreenControls.trackActions.lyricsFile = menu;
   }
 
@@ -952,6 +969,41 @@ export class LyricsView {
     });
   }
 
+  // pointermove fires at display rate, so one timer re-arms itself instead of being reset per event.
+  private onPointerMove = () => {
+    this.lastPointerMove = performance.now();
+    if (this.pointerIdleTimer !== null || this.fullscreen) return;
+    this.overlay.classList.add('ll-pointer-active');
+    const check = () => {
+      const left = MAIN_ACTIONS_SHOW_MS - (performance.now() - this.lastPointerMove);
+      if (left > 0) this.pointerIdleTimer = setTimeout(check, left);
+      else this.hideMainActions();
+    };
+    this.pointerIdleTimer = setTimeout(check, MAIN_ACTIONS_SHOW_MS);
+  };
+
+  private hideMainActions = () => {
+    if (this.pointerIdleTimer !== null) clearTimeout(this.pointerIdleTimer);
+    this.pointerIdleTimer = null;
+    this.overlay.classList.remove('ll-pointer-active');
+  };
+
+  private mainActionParts(): HTMLElement[] {
+    return [this.mainActions.element, this.mainActions.menu, this.mainActions.feedback];
+  }
+
+  // Beside the title under the cover while it shows, where the full-screen buttons sit; otherwise
+  // in the top corner, which stays clear at every view width.
+  private placeMainActions() {
+    const home = this.trackPanelShown ? this.trackPanel.element : this.overlay;
+    const { element } = this.mainActions;
+    this.mainActions.menuPlacement = this.trackPanelShown ? 'above' : 'below-end';
+    if (element.parentElement === home) return;
+    this.mainActions.close(false);
+    if (this.trackPanelShown) home.append(element);
+    else this.mainActions.menu.before(element);
+  }
+
   private getPageRoot(): HTMLElement | null {
     const selectors = [
       '.Root__main-view .main-view-container',
@@ -978,6 +1030,10 @@ export class LyricsView {
     this.returnToMain = this.isOpen;
     this.mount();
     if (!this.isOpen) return;
+    this.mainActions.close(false);
+    this.hideMainActions();
+    // Full screen has its own menu and status line; one of each keeps screen readers from hearing two.
+    for (const part of this.mainActionParts()) part.remove();
     this.fullscreen = true;
     this.rootOverflow = document.documentElement.style.overflow;
     this.bodyOverflow = document.body.style.overflow;
@@ -1025,6 +1081,8 @@ export class LyricsView {
     this.fullscreenControls?.volume.remove();
     this.player.setReadingPosition(LYRIC_ALIGN_POSITION);
     this.fullscreenControls = null;
+    this.overlay.append(...this.mainActionParts());
+    this.placeMainActions();
     this.overlay.classList.remove('ll-fullscreen');
     this.overlay.removeAttribute('role');
     this.overlay.removeAttribute('aria-modal');
@@ -1139,6 +1197,8 @@ export class LyricsView {
     this.isOpen = false;
 
     this.stopLoop();
+    this.mainActions.close(false);
+    this.hideMainActions();
     this.player.pause();
     this.background?.pause();
     this.pruneStaleBackgroundMeshes(1);
@@ -1161,6 +1221,7 @@ export class LyricsView {
 
   public dispose() {
     this.events.abort();
+    this.mainActions.dispose();
     this.resizeWake.disconnect();
     globalThis.Spicetify?.Player.removeEventListener('onplaypause', this.wakeLoop);
     globalThis.Spicetify?.Player.removeEventListener('onprogress', this.wakeLoop);
@@ -1243,6 +1304,7 @@ export class LyricsView {
 
   private renderFrame(now: number): boolean {
     if (this.fullscreen) this.fullscreenControls?.update();
+    else this.mainActions.update();
     const deltaMs = Math.min(Math.max(now - this.lastFrameTime, 0), 100);
     this.lastFrameTime = now;
     const spotifyPlayer = globalThis.Spicetify?.Player;

@@ -16,6 +16,11 @@ const ICON_ERROR_CIRCLE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fil
 export type InstrumentalToggle = { marked: boolean; toggle: () => void };
 export type LyricsFileMenu = { hasFile: boolean; add: () => void; remove: () => void };
 
+export interface TrackActionsOptions {
+  /** Off in the main view, where Spotify's player bar already has the heart. */
+  like?: boolean;
+}
+
 export class TrackActions {
   readonly element = document.createElement('div');
   private like = document.createElement('button');
@@ -33,8 +38,10 @@ export class TrackActions {
   instrumentalToggle: InstrumentalToggle | null = null;
   lyricsFile: LyricsFileMenu | null = null;
   openSettings: (() => void) | null = null;
+  /** Centered above the button by default; 'below-end' for a button in the view's top-right corner. */
+  menuPlacement: 'above' | 'below-end' = 'above';
 
-  constructor() {
+  constructor({ like = true }: TrackActionsOptions = {}) {
     this.element.className = 'll-track-actions';
     this.like.type = this.more.type = 'button';
     this.like.className = 'll-track-like';
@@ -108,7 +115,8 @@ export class TrackActions {
     this.feedback.setAttribute('aria-live', 'polite');
     this.feedback.setAttribute('aria-atomic', 'true');
     this.feedback.hidden = true;
-    this.element.append(this.like, this.more);
+    if (like) this.element.append(this.like);
+    this.element.append(this.more);
     const onKeyDown = (event: KeyboardEvent) => {
       if (this.menu.hidden) return;
       if (event.key === 'Escape' || event.key === 'Tab') {
@@ -204,7 +212,7 @@ export class TrackActions {
     this.feedbackTimer = setTimeout(() => { this.feedback.hidden = true; }, 2500);
   }
 
-  private close(restoreFocus = true) {
+  close(restoreFocus = true) {
     const wasOpen = !this.menu.hidden;
     this.menu.hidden = true;
     this.more.setAttribute('aria-expanded', 'false');
@@ -276,14 +284,25 @@ export class TrackActions {
     if (file) action(file.hasFile ? 'Replace lyrics file' : 'Add lyrics file', ICON_FILE, file.add);
     if (file?.hasFile) action('Remove lyrics file', ICON_FILE_REMOVE, file.remove);
     if (this.openSettings) action('Settings', SETTINGS_ICON, this.openSettings, true);
+    this.menu.dataset.placement = this.menuPlacement;
     this.menu.hidden = false;
     const anchor = this.more.getBoundingClientRect();
     const host = this.menu.offsetParent?.getBoundingClientRect() ?? new DOMRect(0, 0, innerWidth, innerHeight);
+    if (this.menuPlacement === 'below-end') {
+      // Right-aligned to the button, so a corner button keeps the menu inside the view.
+      this.menu.style.setProperty('--ll-menu-y', `${anchor.bottom - host.top}px`);
+      this.menu.style.setProperty('--ll-menu-right', `${host.right - anchor.right}px`);
+      this.more.setAttribute('aria-expanded', 'true');
+      this.menu.querySelector('button')?.focus();
+      return;
+    }
     this.menu.style.setProperty('--ll-menu-x', `${anchor.left + anchor.width / 2 - host.left}px`);
     this.menu.style.setProperty('--ll-menu-y', `${host.bottom - anchor.top}px`);
     this.menu.style.setProperty('--ll-menu-shift', '0px');
     const bounds = this.menu.getBoundingClientRect();
-    const shift = Math.max(8 - bounds.left, Math.min(0, innerWidth - 8 - bounds.right));
+    // The lyrics view clips the menu at its own edges, which are the window's only in full screen.
+    const clip = this.menu.closest('#liquid-lyrics-overlay')?.getBoundingClientRect() ?? new DOMRect(0, 0, innerWidth, innerHeight);
+    const shift = Math.max(clip.left + 8 - bounds.left, Math.min(0, clip.right - 8 - bounds.right));
     this.menu.style.setProperty('--ll-menu-shift', `${shift}px`);
     this.more.setAttribute('aria-expanded', 'true');
     this.menu.querySelector('button')?.focus();
