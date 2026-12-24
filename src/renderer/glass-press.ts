@@ -72,6 +72,8 @@ export class GlassPress {
     if (!event.isPrimary || event.button !== 0) return;
     const press = this.presses.get(event.currentTarget as HTMLElement);
     if (!press) return;
+    // web-glass drives press motion directly when attached; running both lags and stretches the DOM box.
+    if (press.button.hasAttribute('data-web-glass')) return;
     this.release();
     const button = press.button;
     press.held = true;

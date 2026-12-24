@@ -1360,7 +1360,7 @@ try {
   await until(`document.querySelector('.ll-fullscreen-repeat').getAttribute('aria-label') === 'Repeat one'`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-repeat').getAttribute('aria-label')`),'Repeat one','repeat-one label follows Spotify');
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-volume input').style.getPropertyValue('--ll-volume')`),'25%','volume fill follows Spotify');
-  const volumeRest = await evaluate(`(()=>{const e=document.querySelector('.ll-fullscreen-volume input'),r=e.getBoundingClientRect();return{x:r.x+r.width*.25,y:r.y+r.height/2,height:r.height,capsuleHeight:e.parentElement.getBoundingClientRect().height};})()`);
+  const volumeRest = await evaluate(`(()=>{const e=document.querySelector('.ll-fullscreen-volume input'),r=e.getBoundingClientRect(),inset=parseFloat(e.style.getPropertyValue('--ll-thumb-inset'))||0,span=r.width-inset*2;return{x:r.x+inset+span*.25,y:r.y+r.height/2,height:r.height,capsuleHeight:e.parentElement.getBoundingClientRect().height};})()`);
   await command('Input.dispatchMouseEvent',{type:'mousePressed',x:volumeRest.x,y:volumeRest.y,button:'left',clickCount:1});
   await until(`document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height > ${volumeRest.height * 2}`);
   assert.ok(await evaluate(`document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height`)>volumeRest.height*2,'pressed volume track expands');
@@ -1379,12 +1379,24 @@ try {
   await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000'`);
   const volumeKnob = await thumbState('.ll-fullscreen-volume');
   assert.ok(volumeKnob.lift === 0 && volumeKnob.knob === 1, 'released volume lens sinks back into a solid knob');
-  const volumeDrag = await evaluate(`(()=>{const r=document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect();return{left:r.x,width:r.width,y:r.y+r.height/2,changes:volumeChanges.length};})()`);
-  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:volumeDrag.left+volumeDrag.width*.3,y:volumeDrag.y,button:'left',clickCount:1});
-  await until(`Math.abs(fixtureVolume - .3) < .02`);
+  const volumeDrag = await evaluate(`(()=>{const e=document.querySelector('.ll-fullscreen-volume input'),r=e.getBoundingClientRect(),inset=parseFloat(e.style.getPropertyValue('--ll-thumb-inset'))||0;return{left:r.x+inset,width:r.width-inset*2,y:r.y+r.height/2,changes:volumeChanges.length};})()`);
+  const volumeClick = async x => {
+    const point = { x, y: volumeDrag.y, button: 'left', clickCount: 1 };
+    await command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+    await command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  };
+  await volumeClick(volumeDrag.left + volumeDrag.width * .25 + 4);
+  assert.equal(await evaluate('fixtureVolume'), .25, 'grabbing the knob off center keeps its value');
+  await volumeClick(volumeDrag.left + volumeDrag.width * .78);
+  assert.ok(Math.abs(await evaluate('fixtureVolume') - .78) < .01, 'a quick click sets volume by release');
+  await volumeClick(volumeDrag.left + volumeDrag.width * .25);
+  assert.ok(Math.abs(await evaluate('fixtureVolume') - .25) < .01, 'a second click can return to the previous volume while the knob is moving');
+  await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000' && !document.querySelector('.ll-volume-active')`);
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:volumeDrag.left+volumeDrag.width*.4,y:volumeDrag.y,button:'left',clickCount:1});
+  await until(`Math.abs(fixtureVolume - .4) < .02`);
   const dragStart = await evaluate('[volumeChanges.length, performance.now()]');
   for (let step = 1; step <= 12; step++) {
-    await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:volumeDrag.left+volumeDrag.width*(.3+step*.035),y:volumeDrag.y,button:'left',buttons:1});
+    await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:volumeDrag.left+volumeDrag.width*(.4+step*.025),y:volumeDrag.y,button:'left',buttons:1});
   }
   const dragSent = await evaluate(`[volumeChanges.length - ${dragStart[0]}, performance.now() - ${dragStart[1]}]`);
   assert.ok(dragSent[0] <= Math.ceil(dragSent[1] * 60 / 1000) + 1, `a volume drag sends Spotify at most 60 calls a second: ${dragSent[0]} calls in ${dragSent[1].toFixed(0)} ms`);
@@ -1417,30 +1429,77 @@ try {
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-timeline input').style.getPropertyValue('--ll-fill')`), '',
     'with the lens gone, the played part follows playback again');
   await evaluate(`Spicetify.Player.seek(${seekBefore.progress});fixture.seeks.splice(${seekBefore.seeks});document.activeElement.blur();`);
-  const pressState = `(()=>{const b=document.querySelector('.ll-fullscreen-next'),s=b.style.scale.split(' ').map(Number),t=b.style.translate.split(' ').map(parseFloat),i=b.querySelector('svg').getBoundingClientRect();return{press:Number(b.style.getPropertyValue('--ll-press')),sx:s[0]||1,sy:s[1]??s[0]??1,tx:t[0]||0,ty:t[1]||0,pressing:b.classList.contains('ll-pressing'),lens:getComputedStyle(b).backdropFilter,icon:i.width/i.height};})()`;
-  const pressRest = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-next').getBoundingClientRect(),i=document.querySelector('.ll-fullscreen-next svg').getBoundingClientRect();const e=document.querySelector('.ll-fullscreen-next'),k=parseFloat(getComputedStyle(e).getPropertyValue('--ll-fullscreen-scale'))||1;return{x:b.x+b.width/2,y:b.y+b.height/2,width:b.width,w:e.offsetWidth,h:e.offsetHeight,limit:Math.min(Math.max(e.offsetHeight*.42,8*k),18*k),icon:i.width/i.height,calls:transportCalls.length};})()`);
+  const transportLayer = '.ll-transport-surface > canvas';
+  await until(`document.querySelectorAll('.ll-fullscreen-transport button.ll-fullscreen-secondary[data-web-glass]').length === 2`);
+  const savedSecondaryHidden = await evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('.ll-fullscreen-transport .ll-fullscreen-secondary')];
+    const hidden = buttons.map(b => b.hidden);
+    for (const b of buttons) b.hidden = false;
+    return hidden;
+  })()`);
+  const hasTransportWebGL = await evaluate("!!document.createElement('canvas').getContext('webgl2')");
+  if (hasTransportWebGL) {
+    await until(`document.querySelector('${transportLayer}')?.style.display === 'block'`);
+    assert.equal(await evaluate(`document.querySelectorAll('${transportLayer}').length`), 1, 'transport utility chips share one WebGL2 canvas');
+    assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-fullscreen-repeat'), '::after').content`), 'none',
+      'web-glass secondary buttons suppress the CSS ::after rim so rims do not double up');
+    assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-play').hasAttribute('data-web-glass')`), false,
+      'primary transport glyphs stay bare at rest without permanent glass orbs');
+    const repeatRest = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-repeat').getBoundingClientRect();return{x:b.x+b.width/2,y:b.y+b.height/2};})()`);
+    await command('Input.dispatchMouseEvent',{type:'mousePressed',x:repeatRest.x,y:repeatRest.y,button:'left',clickCount:1});
+    await until(`(parseFloat(getComputedStyle(document.querySelector('.ll-fullscreen-repeat')).getPropertyValue('--web-glass-scale'))||1) > 1.05`);
+    const repeatHeld = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-repeat'),cs=getComputedStyle(b);return{wgScale:parseFloat(cs.getPropertyValue('--web-glass-scale'))||1,pressing:b.classList.contains('ll-pressing')};})()`);
+    assert.ok(repeatHeld.wgScale > 1.05 && !repeatHeld.pressing, `web-glass drives secondary chip press without GlassPress fighting: ${JSON.stringify(repeatHeld)}`);
+    await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:repeatRest.x+60,y:repeatRest.y,button:'left',buttons:1});
+    await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:repeatRest.x+60,y:repeatRest.y,button:'left',clickCount:1});
+    await until(`getComputedStyle(document.querySelector('.ll-fullscreen-repeat')).getPropertyValue('--web-glass-scale').trim()===''`);
+  }
+  await evaluate(`(() => {
+    const hidden = ${JSON.stringify(savedSecondaryHidden)};
+    [...document.querySelectorAll('.ll-fullscreen-transport .ll-fullscreen-secondary')].forEach((b, i) => { b.hidden = hidden[i]; });
+  })()`);
+  const pressState = `(()=>{const b=document.querySelector('.ll-fullscreen-next'),cs=getComputedStyle(b),s=b.style.scale.split(' ').map(Number),t=b.style.translate.split(' ').map(parseFloat),i=b.querySelector('svg').getBoundingClientRect();return{press:Number(b.style.getPropertyValue('--ll-press')),wgScale:parseFloat(cs.getPropertyValue('--web-glass-scale'))||1,wgX:parseFloat(cs.getPropertyValue('--web-glass-x'))||0,wgY:parseFloat(cs.getPropertyValue('--web-glass-y'))||0,sx:s[0]||1,sy:s[1]??s[0]??1,tx:t[0]||0,ty:t[1]||0,pressing:b.classList.contains('ll-pressing'),lens:cs.backdropFilter,layer:b.hasAttribute('data-web-glass') && document.querySelector('${transportLayer}')?.style.display === 'block',icon:i.width/i.height,iconX:i.x+i.width/2};})()`;
+  const pressRest = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-next').getBoundingClientRect(),i=document.querySelector('.ll-fullscreen-next svg').getBoundingClientRect();const e=document.querySelector('.ll-fullscreen-next'),k=parseFloat(getComputedStyle(e).getPropertyValue('--ll-fullscreen-scale'))||1;return{x:b.x+b.width/2,y:b.y+b.height/2,width:b.width,w:e.offsetWidth,h:e.offsetHeight,limit:Math.min(Math.max(e.offsetHeight*.42,8*k),18*k),icon:i.width/i.height,iconX:i.x+i.width/2,calls:transportCalls.length};})()`);
   await command('Input.dispatchMouseEvent',{type:'mousePressed',x:pressRest.x,y:pressRest.y,button:'left',clickCount:1});
-  await until(`${pressState}.press > .95`);
+  await until(`${pressState}.wgScale > 1.05 || ${pressState}.press > .95`);
   const pressHeld = await evaluate(pressState);
-  assert.ok(pressHeld.pressing && pressHeld.sx > 1.05 && Math.abs((pressHeld.sx - 1) * pressRest.w - (pressHeld.sy - 1) * pressRest.h) < .2 && pressHeld.lens.includes('url('),
-    `a held button swells by the same amount each way, as glass: ${JSON.stringify(pressHeld)}`);
+  if (pressHeld.layer) {
+    assert.ok(pressHeld.wgScale > 1.05 && !pressHeld.pressing && pressHeld.sx === 1 && pressHeld.tx === 0,
+      `web-glass drives transport press without GlassPress fighting the button box: ${JSON.stringify(pressHeld)}`);
+  } else {
+    assert.ok(pressHeld.pressing && pressHeld.sx > 1.05 && Math.abs((pressHeld.sx - 1) * pressRest.w - (pressHeld.sy - 1) * pressRest.h) < .2 && pressHeld.lens !== 'none',
+      `a held button swells by the same amount each way, as glass: ${JSON.stringify(pressHeld)}`);
+  }
   await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:pressRest.x+pressRest.width*2,y:pressRest.y,button:'left',buttons:1});
   await wait(400);
   const pressPulled = await evaluate(pressState);
-  assert.ok(pressPulled.tx > 2 && Math.abs(pressPulled.ty) < .5 && pressPulled.sx > pressPulled.sy && pressPulled.lens.includes('url('),
-    `dragging off a held button pulls its glass along: ${JSON.stringify(pressPulled)}`);
-  assert.ok(pressPulled.tx < pressRest.limit / 2, `the pull gives like rubber, under half its ${pressRest.limit}px limit`);
+  if (pressPulled.layer) {
+    assert.ok(pressPulled.wgX > 2 && Math.abs(pressPulled.wgY) < .5 && pressPulled.iconX - pressRest.iconX > 2,
+      `dragging off a held button pulls its web-glass and icon together: ${JSON.stringify(pressPulled)}`);
+    assert.ok(pressPulled.wgX < pressRest.limit / 2, `the pull gives like rubber, under half its ${pressRest.limit}px limit`);
+  } else {
+    assert.ok(pressPulled.tx > 2 && Math.abs(pressPulled.ty) < .5 && pressPulled.sx > pressPulled.sy && pressPulled.lens !== 'none',
+      `dragging off a held button pulls its glass along: ${JSON.stringify(pressPulled)}`);
+    assert.ok(pressPulled.tx < pressRest.limit / 2, `the pull gives like rubber, under half its ${pressRest.limit}px limit`);
+  }
   assert.ok(Math.abs(pressPulled.icon - pressRest.icon) < .02, 'the icon keeps its shape while the glass stretches');
   await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:pressRest.x+pressRest.width*2,y:pressRest.y,button:'left',clickCount:1});
-  await until(`document.querySelector('.ll-fullscreen-next').style.scale === ''`);
-  assert.ok(await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-next');return !b.classList.contains('ll-pressing')&&b.style.translate===''&&b.style.getPropertyValue('--ll-press')==='';})()`),
-    'a released button settles back to exactly its size');
+  await until(`(()=>{const b=document.querySelector('.ll-fullscreen-next'),cs=getComputedStyle(b);return !b.classList.contains('ll-pressing')&&b.style.scale===''&&b.style.translate===''&&cs.getPropertyValue('--web-glass-scale').trim()===''&&cs.getPropertyValue('--web-glass-x').trim()==='';})()`);
   assert.equal(await evaluate('transportCalls.length'), pressRest.calls, 'releasing off the button does not press it');
   await command('Input.dispatchMouseEvent',{type:'mousePressed',x:pressRest.x,y:pressRest.y,button:'left',clickCount:1});
   await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:pressRest.x,y:pressRest.y,button:'left',clickCount:1});
   assert.deepEqual(await evaluate(`transportCalls.slice(${pressRest.calls})`), ['next'], 'a quick press still clicks the button');
   await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
-  await until(`document.querySelector('.ll-fullscreen-next').style.scale === ''`);
+  await until(`(()=>{const b=document.querySelector('.ll-fullscreen-next'),cs=getComputedStyle(b);return b.style.scale===''&&cs.getPropertyValue('--web-glass-scale').trim()==='';})()`);
+  const exitRest = await evaluate(`(()=>{const r=document.querySelector('.ll-fullscreen-exit').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:exitRest.x,y:exitRest.y,button:'left',clickCount:1});
+  await until(`Number(document.querySelector('.ll-fullscreen-exit').style.getPropertyValue('--ll-press')) > .9`);
+  const exitHeld = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-exit'),r=b.getBoundingClientRect(),s=b.style.scale.split(' ').map(Number);return{y:r.y+r.height/2,sx:s[0]||1};})()`);
+  assert.ok(exitHeld.sx > 1.05 && Math.abs(exitHeld.y - exitRest.y) < 2,
+    `pressing the exit button swells it in place without jumping vertically: ${JSON.stringify({ exitRest, exitHeld })}`);
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:exitRest.x+80,y:exitRest.y,button:'left',buttons:1});
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:exitRest.x+80,y:exitRest.y,button:'left',clickCount:1});
+  await until(`document.querySelector('.ll-fullscreen-exit').style.scale === ''`);
   await evaluate(`transportCalls.splice(${pressRest.calls});document.activeElement.blur();`);
   await evaluate(`document.querySelector('.ll-fullscreen-mute-btn').focus()`);
   await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
@@ -1474,6 +1533,8 @@ try {
   await evaluate(`fixture.view.updateTrack({name:'Missing cover',metadata:{}})`);
   await wait(150); await untilArtwork(true);
   assert.equal(await artworkVisible(),true,'fullscreen retains artwork space when image is unavailable');
+  assert.equal(await evaluate("document.querySelectorAll('.ll-transport-surface canvas, .ll-transport-surface [data-web-glass]').length"), 0,
+    'missing artwork removes the glass layer and restores native transport styles');
   assert.ok(await evaluate(`document.querySelector('.ll-fullscreen-timeline').getBoundingClientRect().height>0`),'missing artwork does not hide playback');
   // Pointer light reaches only nearby glass; distant surfaces are switched off once, then not rewritten on every move.
   const pointAtExit = dy => `(()=>{const r=document.querySelector('.ll-fullscreen-exit').getBoundingClientRect();document.dispatchEvent(new PointerEvent('pointermove',{clientX:r.left+r.width/2,clientY:r.top+r.height/2+${dy}}));})()`;

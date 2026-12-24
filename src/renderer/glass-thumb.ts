@@ -165,6 +165,8 @@ export interface GlassThumbOptions {
   lifted: Size;
   /** A solid knob at rest. Without one the thumb only shows while lifted. */
   knob: boolean;
+  /** Minimum unscaled px clearance to keep between the resting knob and sibling icons at 0% / 100%. */
+  clearance?: number;
 }
 
 // rust-glass's lifted slider thumb is 34.6px tall; the rubber band and lens scale with ours.
@@ -183,6 +185,7 @@ export class GlassThumb {
   private readonly resize = new ResizeObserver(() => this.measure());
   private left = 0;
   private width = 0;
+  private inset = 0;
   private scale = 1;
   private fraction = 0;
   private overflow = 0;
@@ -232,8 +235,11 @@ export class GlassThumb {
   pointer(clientX: number) {
     if (!this.held) return;
     const box = this.box ??= this.track.getBoundingClientRect();
+    const inset = this.travelInset();
+    const left = box.left + inset;
+    const right = box.right - inset;
     const limit = 10 * (this.options.lifted.height / RUST_LIFTED_HEIGHT) * this.scale;
-    this.overflow = rubberBand(clientX - Math.min(Math.max(clientX, box.left), box.right), limit);
+    this.overflow = rubberBand(clientX - Math.min(Math.max(clientX, left), right), limit);
     this.schedule();
   }
 
@@ -247,14 +253,42 @@ export class GlassThumb {
     this.left = this.track.offsetLeft;
     this.width = this.track.offsetWidth;
     this.scale = parseFloat(getComputedStyle(this.track).getPropertyValue('--ll-fullscreen-scale')) || 1;
+    this.inset = this.computeInset();
+    if (this.inset > 0) this.track.style.setProperty('--ll-thumb-inset', `${this.inset.toFixed(2)}px`);
+    else this.track.style.removeProperty('--ll-thumb-inset');
     this.element.style.width = `${this.options.lifted.width * this.scale}px`;
     this.element.style.height = `${this.options.lifted.height * this.scale}px`;
     if (!this.frame) this.thumb.pos.set(this.target());
     this.schedule();
   }
 
+  private computeInset() {
+    if (this.options.clearance === undefined || this.width <= 0) return 0;
+    const parent = this.track.parentElement;
+    if (!parent) return 0;
+    const trackRight = this.left + this.width;
+    let gap = Infinity;
+    for (const child of parent.children) {
+      if (!(child instanceof HTMLElement) || child === this.track || child === this.element || child.hidden) continue;
+      const left = child.offsetLeft;
+      const right = left + child.offsetWidth;
+      if (right <= this.left) gap = Math.min(gap, this.left - right);
+      else if (left >= trackRight) gap = Math.min(gap, left - trackRight);
+    }
+    if (!Number.isFinite(gap)) return 0;
+    const restHalf = (this.options.rest.width * this.scale) / 2;
+    const needed = restHalf + this.options.clearance * this.scale - gap;
+    return Math.min(Math.max(0, needed), this.width / 2);
+  }
+
+  /** Scaled px inset at each end of the track for 0..1 travel, derived from sibling icon spacing. */
+  travelInset() {
+    return this.inset;
+  }
+
   private target() {
-    return this.fraction * this.width + this.overflow;
+    const inset = this.travelInset();
+    return inset + this.fraction * Math.max(0, this.width - inset * 2) + this.overflow;
   }
 
   private size(kind: 'rest' | 'lifted'): Size {
