@@ -2,7 +2,8 @@
 // glass-thumb.ts): while held, a button's glass swells by a fixed amount and stretches towards the
 // pointer like rubber, a light rises where it was pressed, and on release it settles with one soft
 // give rather than a wobble, so icons that grow with the glass do not shake on the way down.
-import { rubberBand, Spring, type Tuning } from './glass-thumb';
+import { Spring, type Tuning } from '@abirwalker/web-glass';
+import { rubberBand } from './glass-thumb';
 
 const PRESS_HOLD: Tuning = { response: 0.24, damping: 0.78 };
 const PRESS_RELEASE: Tuning = { response: 0.4, damping: 0.8 };
@@ -31,13 +32,6 @@ interface Press {
   drawn: boolean;
 }
 
-// Started at rest: a new spring jumps to its first target, which would skip the swell of a first press.
-function resting() {
-  const spring = new Spring();
-  spring.set(0);
-  return spring;
-}
-
 export class GlassPress {
   private readonly presses = new Map<HTMLElement, Press>();
   private readonly motion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -50,7 +44,7 @@ export class GlassPress {
       button.classList.add('ll-glass-press');
       button.addEventListener('pointerdown', this.down);
       this.presses.set(button, {
-        button, press: resting(), pullX: resting(), pullY: resting(), glow: resting(),
+        button, press: new Spring(0), pullX: new Spring(0), pullY: new Spring(0), glow: new Spring(0),
         held: false, dx: 0, dy: 0, inside: false, width: 0, height: 0, scale: 1, originX: 0, originY: 0, box: null, drawn: false,
       });
     }
@@ -72,8 +66,8 @@ export class GlassPress {
     if (!event.isPrimary || event.button !== 0) return;
     const press = this.presses.get(event.currentTarget as HTMLElement);
     if (!press) return;
-    // web-glass drives press motion directly when attached; running both lags and stretches the DOM box.
-    if (press.button.hasAttribute('data-web-glass')) return;
+    // WebGL2 fullscreen glass drives press motion directly when active; skip CSS press to avoid double deformation.
+    if (press.button.hasAttribute('data-web-glass') || press.button.closest('[data-webgl-glass]')) return;
     this.release();
     const button = press.button;
     press.held = true;

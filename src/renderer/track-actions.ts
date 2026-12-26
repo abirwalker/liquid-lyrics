@@ -42,7 +42,9 @@ export class TrackActions {
     this.like.type = this.more.type = 'button';
     this.like.className = 'll-track-like';
     const icons = globalThis.Spicetify?.SVGIcons;
-    const heartFilled = icons?.['heart-active'] ?? HEART_FILLED;
+    // Use our matched outline/filled heart pair instead of Spicetify.SVGIcons, whose heart and
+    // heart-active paths have different bounds/offsets in viewBox="0 0 16 16" and jump on click.
+    const heartFilled = HEART_FILLED;
     const spawnParticles = (layer: HTMLElement, count: number, spreadMin: number, spreadMax: number, dropPx: number) => {
       for (let i = 0; i < count; i++) {
         const dot = document.createElement('span');
@@ -89,7 +91,7 @@ export class TrackActions {
         this.like.classList.remove('ll-heart-popping', 'll-heart-breaking');
       }, 460);
     };
-    this.like.innerHTML = `<svg class="ll-heart-main" viewBox="0 0 16 16" aria-hidden="true"><g class="ll-heart-outline">${icons?.heart ?? HEART_OUTLINE}</g><g class="ll-heart-fill">${heartFilled}</g></svg>`;
+    this.like.innerHTML = `<svg class="ll-heart-main" viewBox="0 0 16 16" aria-hidden="true"><g class="ll-heart-outline">${HEART_OUTLINE}</g><g class="ll-heart-fill">${heartFilled}</g></svg>`;
     this.like.addEventListener('animationend', event => {
       if (event.animationName === 'll-heart-pop') this.like.classList.remove('ll-heart-popping');
       if (event.animationName === 'll-heart-unheart-settle') this.like.classList.remove('ll-heart-breaking');
@@ -268,8 +270,8 @@ export class TrackActions {
     //green heart hehe
     if (api?.Player.getHeart && api.Player.toggleHeart) {
       const heartIcon = liked
-        ? `<svg viewBox="0 0 16 16" aria-hidden="true">${api?.SVGIcons?.['heart-active'] ?? HEART_FILLED}</svg>`
-        : `<svg viewBox="0 0 16 16" aria-hidden="true">${api?.SVGIcons?.heart ?? HEART_OUTLINE}</svg>`;
+        ? `<svg viewBox="0 0 16 16" aria-hidden="true">${HEART_FILLED}</svg>`
+        : `<svg viewBox="0 0 16 16" aria-hidden="true">${HEART_OUTLINE}</svg>`;
       action(liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', heartIcon, () => {
         this.toggleHeart();
       }, false, liked);

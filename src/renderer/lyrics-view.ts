@@ -970,11 +970,12 @@ export class LyricsView {
     this.overlay.setAttribute('aria-label', 'Liquid Lyrics full screen');
     document.body.append(this.overlay);
     this.trackPanel.setFullscreen(true);
-    this.fullscreenControls = new FullscreenControls(() => this.exitFullscreen(), this.background);
+    this.fullscreenControls = new FullscreenControls(() => this.exitFullscreen());
     this.fullscreenControls.trackActions.instrumentalToggle = this.instrumentalToggle;
     this.fullscreenControls.trackActions.openSettings = this.callbacks.onOpenSettings ?? null;
     this.trackPanel.element.append(this.fullscreenControls.element);
     this.overlay.append(this.fullscreenControls.exitButton, this.fullscreenControls.volume, this.fullscreenControls.trackActions.feedback);
+    this.fullscreenControls.mountGlass(this.overlay, this.background);
     this.player.setReadingPosition(LYRIC_ALIGN_POSITION);
     this.fullscreenControls.update();
     document.addEventListener('fullscreenchange', this.onFullscreenChange);

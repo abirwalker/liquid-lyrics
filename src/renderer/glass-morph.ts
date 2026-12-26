@@ -2,7 +2,8 @@
 // rust-glass's popups (widgets/popup.rs, under the MIT notice in glass-thumb.ts). The panel keeps
 // its full-size layout throughout and a clip shows the growing shape, so neither its layout nor its
 // lens map is rebuilt every frame. The content fades in from a blur as the bubble forms.
-import { POINTS, smoothstep, Spring, type Tuning } from './glass-thumb';
+import { smoothstep, Spring, type Tuning } from '@abirwalker/web-glass';
+import { POINTS } from './glass-thumb';
 
 // rust-glass opens a popup over its control, so the bubble always touches it. Ours open beside
 // their control, so the position and size share one spring: every edge then travels in step from
@@ -163,11 +164,11 @@ export class GlassMorph {
     const target = this.opening || this.motion.matches ? full : this.anchor!;
     if (this.motion.matches) this.place(full);
     const shape = this.opening ? OPEN_SHAPE : CLOSE_SHAPE;
-    let moving = this.x.step(target.x, shape, dt, PIXELS);
-    moving = this.y.step(target.y, shape, dt, PIXELS) || moving;
-    moving = this.width.step(target.width, shape, dt, PIXELS) || moving;
-    moving = this.height.step(target.height, shape, dt, PIXELS) || moving;
-    moving = this.form.step(this.opening ? 1 : 0, this.opening ? OPEN_FORM : CLOSE_FORM, dt, POINTS) || moving;
+    let moving = this.x.stepWithin(target.x, shape, dt, PIXELS);
+    moving = this.y.stepWithin(target.y, shape, dt, PIXELS) || moving;
+    moving = this.width.stepWithin(target.width, shape, dt, PIXELS) || moving;
+    moving = this.height.stepWithin(target.height, shape, dt, PIXELS) || moving;
+    moving = this.form.stepWithin(this.opening ? 1 : 0, this.opening ? OPEN_FORM : CLOSE_FORM, dt, POINTS) || moving;
     // A closing panel is gone once it has faded out, even if its shape is still a fraction from the control.
     return moving && (this.opening || (this.grows ? this.shrunk() > 0.01 : this.form.value >= 0.01));
   }

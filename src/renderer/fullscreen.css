@@ -90,11 +90,12 @@
   mix-blend-mode: plus-lighter;
   transition: opacity 180ms ease;
 }
-.ll-fullscreen-transport button::after { opacity: 0; }
+.ll-fullscreen-transport button::after,
+.ll-track-actions > button::after { opacity: 0; }
 .ll-fullscreen-transport button:is(:hover, :active)::after,
-.ll-track-actions > button::after,
+.ll-track-actions > button:is(:hover, :active)::after,
 .ll-fullscreen-controls .ll-fullscreen-secondary[aria-pressed="true"]::after { opacity: 1; }
-.ll-fullscreen .ll-layout { inset-block: 0; }
+.ll-fullscreen .ll-layout { inset-block: 0; z-index: 2; }
 .ll-fullscreen .ll-track-panel { position: relative; animation: none; }
 .ll-fullscreen .ll-track-cover {
   border-radius: calc(10px * var(--ll-fullscreen-scale, 1));
@@ -123,11 +124,7 @@
   border-radius: 50%;
   padding: 0;
   color: rgb(255 255 255 / 86%);
-  background: var(--ll-glass-bg);
-  backdrop-filter: var(--ll-glass-filter);
-  -webkit-backdrop-filter: var(--ll-glass-filter);
-  box-shadow: var(--ll-glass-shadow);
-  scale: 1;
+  background: transparent;
   cursor: pointer;
   transition: --ll-glow 220ms ease, --ll-touch 420ms ease, transform 520ms var(--ll-glass-spring), color 120ms ease, box-shadow 240ms ease;
 }
@@ -145,11 +142,11 @@
 }
 .ll-track-actions > button:is(:hover, .ll-pressing) {
   --ll-glow: 1;
+  color: white;
   background: var(--ll-glass-bg);
   backdrop-filter: var(--ll-glass-filter);
   -webkit-backdrop-filter: var(--ll-glass-filter);
   box-shadow: var(--ll-glass-shadow);
-  color: white;
 }
 /* Pressed glass swells slightly and brightens, then settles. A pointer press is glass-press.ts
    (.ll-pressing): it swells by a fixed amount and stretches towards the pointer. */
@@ -162,9 +159,11 @@
   transform: scale(1.04);
 }
 .ll-track-actions > button svg {
+  display: block;
   width: 65%;
   height: 65%;
   fill: currentColor;
+  transform-origin: center;
   transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);
 }
 .ll-track-actions > button:active:not(.ll-pressing) svg {
@@ -897,7 +896,7 @@
   appearance: none;
   height: calc(4px * var(--ll-fullscreen-scale, 1));
   border-radius: calc(9999px * var(--ll-fullscreen-scale, 1));
-  background: linear-gradient(to right, rgba(255, 255, 255, 0.86) var(--ll-fill, var(--ll-progress, 0%)), rgba(255, 255, 255, 0.22) var(--ll-fill, var(--ll-progress, 0%)));
+  background: linear-gradient(to right, rgba(255, 255, 255, 0.78) var(--ll-fill, var(--ll-progress, 0%)), rgba(255, 255, 255, 0.22) var(--ll-fill, var(--ll-progress, 0%)));
   cursor: pointer;
   transition: height 180ms ease, --ll-progress 180ms linear;
 }
@@ -915,23 +914,27 @@
   transition: height 180ms ease;
 }
 
-/* Give the glass shadow and the pulled buttons room without moving the timeline. */
-.ll-transport-surface {
-  position: relative;
-  margin: -24px;
-  padding: 24px;
-  pointer-events: none;
+/* When WebGL2 fullscreenGlass owns circular buttons, yield CSS fallback shells, rims, and
+   hover/press transforms in one place so CSS never doubles up or fights GPU press deformation. */
+#liquid-lyrics-overlay[data-webgl-glass] :is(.ll-fullscreen-exit, .ll-track-actions > button, .ll-fullscreen-transport button),
+#liquid-lyrics-overlay[data-webgl-glass] :is(.ll-fullscreen-exit, .ll-track-actions > button, .ll-fullscreen-transport button):is(:hover, :active, .ll-pressing) {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+  transform: none;
 }
-.ll-fullscreen-transport button { pointer-events: auto; }
-.ll-fullscreen-transport button[data-web-glass]:is(:hover, :active, .ll-pressing) { box-shadow: none; }
-.ll-fullscreen-transport button[data-web-glass]:active { transform: none; }
-.ll-fullscreen-transport button[data-web-glass]::before,
-.ll-fullscreen-transport button[data-web-glass]::after { content: none; }
-.ll-fullscreen-transport button[data-web-glass] > * {
+#liquid-lyrics-overlay[data-webgl-glass] .ll-track-actions > button:active svg {
+  transform: none;
+}
+#liquid-lyrics-overlay[data-webgl-glass] .ll-fullscreen-secondary::before,
+#liquid-lyrics-overlay[data-webgl-glass] :is(.ll-fullscreen-exit, .ll-track-actions > button, .ll-fullscreen-transport button)::after {
+  content: none;
+}
+#liquid-lyrics-overlay[data-webgl-glass] button[data-web-glass] > :not(.ll-heart-fx) {
   scale: var(--web-glass-scale, 1);
   translate: var(--web-glass-x, 0px) var(--web-glass-y, 0px);
 }
-.ll-fullscreen-transport button[data-web-glass][aria-pressed="true"] { color: #ffffff; }
 
 .ll-fullscreen-transport {
   display: flex;
@@ -972,11 +975,11 @@
 
 .ll-fullscreen-transport button:is(:hover, .ll-pressing) {
   --ll-glow: 1;
+  color: #ffffff;
   background: var(--ll-glass-bg);
   backdrop-filter: var(--ll-glass-filter);
   -webkit-backdrop-filter: var(--ll-glass-filter);
   box-shadow: var(--ll-glass-shadow);
-  color: #ffffff;
 }
 
 .ll-fullscreen-transport button:active {
@@ -1038,7 +1041,7 @@
 .ll-fullscreen-controls .ll-fullscreen-secondary {
   width: calc(30px * var(--ll-fullscreen-scale, 1));
   height: calc(30px * var(--ll-fullscreen-scale, 1));
-  color: rgba(255, 255, 255, 0.78);
+  color: rgba(255, 255, 255, 0.55);
 }
 
 .ll-fullscreen-controls .ll-fullscreen-secondary svg {
@@ -1066,11 +1069,13 @@
   backdrop-filter: var(--ll-glass-filter);
   -webkit-backdrop-filter: var(--ll-glass-filter);
   box-shadow: var(--ll-glass-shadow);
-  opacity: 0.9;
+  opacity: 0;
+  transform: scale(0.7);
   transition: opacity 180ms ease, transform 460ms var(--ll-glass-spring);
 }
 .ll-fullscreen-controls .ll-fullscreen-secondary:is(:hover, :active, [aria-pressed="true"])::before {
   opacity: 1;
+  transform: none;
 }
 .ll-fullscreen-controls .ll-fullscreen-secondary[aria-pressed="true"] {
   --ll-glow: 1;
@@ -1113,7 +1118,6 @@
   box-shadow: var(--ll-glass-shadow);
   color: #ffffffe6;
   cursor: pointer;
-  scale: 1;
   transition: --ll-glow 220ms ease, --ll-touch 420ms ease, transform 520ms var(--ll-glass-spring), box-shadow 240ms ease;
 }
 /* Exit is the one control people hunt for, so its hover reads stronger than the rest. */
@@ -1180,6 +1184,7 @@
 
 .ll-fullscreen-mute-btn {
   position: relative;
+  z-index: 3;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1223,6 +1228,8 @@
 }
 
 .ll-fullscreen-speaker-icon {
+  position: relative;
+  z-index: 3;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1254,7 +1261,7 @@
 /* The knob is the glass thumb drawn over the track (glass-thumb.ts). */
 .ll-fullscreen-volume input::-webkit-slider-thumb {
   appearance: none;
-  width: calc(12px * var(--ll-fullscreen-scale, 1));
+  width: calc(14px * var(--ll-fullscreen-scale, 1));
   height: calc(8px * var(--ll-fullscreen-scale, 1));
   opacity: 0;
 }
@@ -1300,8 +1307,14 @@
   background: #ffffff;
   opacity: var(--ll-knob, 0);
 }
+/* When WebGL2 ThumbGlass renders the Material.LENS droplet, suppress CSS shadow/lens/knob fills. */
+.ll-glass-thumb[data-web-glass-thumb="webgl2"] {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+.ll-glass-thumb[data-web-glass-thumb="webgl2"]::before { opacity: 0; }
 /* The seek bar grows downward from its top edge, so the lens follows its centre. */
-.ll-fullscreen-timeline { position: relative; z-index: 1; }
 .ll-fullscreen-timeline .ll-glass-thumb {
   top: calc(2 * var(--ll-u));
   transition: top 180ms ease;

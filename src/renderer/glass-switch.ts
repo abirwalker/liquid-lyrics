@@ -1,7 +1,8 @@
 // rust-glass's switch (widgets/toggle.rs, under the MIT notice in glass-thumb.ts): the knob is the
 // slider's thumb. A press lifts it into a clear lens where it is, and a change carries it across
 // still lifted while the on colour fills in behind. Unlike rust-glass's, it cannot be dragged.
-import { Spring, Thumb, type Size, type Tuning } from './glass-thumb';
+import { Spring, type Tuning } from '@abirwalker/web-glass';
+import { Thumb, type Size } from './glass-thumb';
 
 // rust-glass's 36 by 23 knob, lifting to 52 by 35, fitted to our round 18px knob.
 const REST: Size = { width: 18, height: 18 };

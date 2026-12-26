@@ -35,19 +35,12 @@ function bevelProfile(t: number): number {
 export class LiveGlass {
   private readonly svg = document.createElementNS(SVG_NS, 'svg');
   private readonly lenses = new Map<string, string>();
+  private readonly suspended = new Set<HTMLElement>();
   private readonly resize = new ResizeObserver(entries => {
     for (const entry of entries) {
       const { target } = entry;
       if (!(target instanceof HTMLElement)) continue;
-      // borderBoxSize ignores hover/press transforms and preserves fractional pixels so ceil never clips an edge.
-      const box = entry.borderBoxSize?.[0];
-      const w = Math.ceil(box?.inlineSize || target.offsetWidth);
-      const h = Math.ceil(box?.blockSize || target.offsetHeight);
-      if (!w || !h) continue;
-      const style = getComputedStyle(target);
-      const radius = Math.min(parseFloat(style.borderTopLeftRadius) || 0, w / 2, h / 2);
-      const scale = parseFloat(style.getPropertyValue('--ll-glass-scale')) || 1;
-      target.style.setProperty('--ll-lens', this.lens(w, h, radius, readBevel(style), scale));
+      this.measureSurface(target, entry.borderBoxSize?.[0]);
     }
   });
   private frame = 0;
@@ -68,12 +61,40 @@ export class LiveGlass {
     document.addEventListener('pointerout', this.onPointerOut, { passive: true });
   }
 
+  /** Suspends per-frame pointer highlight writes for surfaces handled by WebGL2, keeping cached --ll-lens ready for fallback. */
+  setSuspended(elements: Iterable<HTMLElement>, suspended: boolean) {
+    for (const surface of elements) {
+      if (suspended) {
+        if (!this.suspended.has(surface)) {
+          this.suspended.add(surface);
+          for (const name of ['--ll-light-angle', '--ll-light', '--ll-px', '--ll-py']) {
+            surface.style.removeProperty(name);
+          }
+        }
+      } else {
+        this.suspended.delete(surface);
+      }
+    }
+  }
+
+  private measureSurface(target: HTMLElement, box?: ResizeObserverSize) {
+    // borderBoxSize ignores hover/press transforms and preserves fractional pixels so ceil never clips an edge.
+    const w = Math.ceil(box?.inlineSize || target.offsetWidth);
+    const h = Math.ceil(box?.blockSize || target.offsetHeight);
+    if (!w || !h) return;
+    const style = getComputedStyle(target);
+    const radius = Math.min(parseFloat(style.borderTopLeftRadius) || 0, w / 2, h / 2);
+    const scale = parseFloat(style.getPropertyValue('--ll-glass-scale')) || 1;
+    target.style.setProperty('--ll-lens', this.lens(w, h, radius, readBevel(style), scale));
+  }
+
   dispose() {
     cancelAnimationFrame(this.frame);
     this.resize.disconnect();
     document.removeEventListener('pointermove', this.onPointerMove);
     document.removeEventListener('pointerout', this.onPointerOut);
     this.svg.remove();
+    this.suspended.clear();
     for (const surface of this.surfaces) {
       for (const name of ['--ll-lens', '--ll-light-angle', '--ll-light', '--ll-px', '--ll-py']) surface.style.removeProperty(name);
     }
@@ -101,14 +122,19 @@ export class LiveGlass {
     this.frame = 0;
     if (!this.pointerInside) {
       for (const surface of this.surfaces) {
+        if (this.suspended.has(surface)) continue;
         surface.style.removeProperty('--ll-light-angle');
         surface.style.removeProperty('--ll-light');
       }
       return;
     }
+    const active = this.surfaces.filter(
+      surface => !this.suspended.has(surface) && surface.dataset.webGlassThumb !== 'webgl2',
+    );
+    if (!active.length) return;
     // All reads before any write: interleaving them forces a style and layout pass per surface.
-    const boxes = this.surfaces.map(surface => surface.getBoundingClientRect());
-    this.surfaces.forEach((surface, i) => {
+    const boxes = active.map(surface => surface.getBoundingClientRect());
+    active.forEach((surface, i) => {
       const box = boxes[i];
       if (!box.width || !box.height) return;
       const dx = this.pointerX - (box.left + box.width / 2);

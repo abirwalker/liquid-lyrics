@@ -1365,11 +1365,11 @@ try {
   await until(`document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height > ${volumeRest.height * 2}`);
   assert.ok(await evaluate(`document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height`)>volumeRest.height*2,'pressed volume track expands');
   assert.ok(await evaluate(`document.querySelector('.ll-fullscreen-volume').getBoundingClientRect().height`)>volumeRest.capsuleHeight,'pressed volume capsule expands');
-  const thumbState = parent => evaluate(`(()=>{const t=document.querySelector('${parent} .ll-glass-thumb'),b=t.getBoundingClientRect();return{lift:Number(t.style.getPropertyValue('--ll-thumb-lift')),knob:Number(t.style.getPropertyValue('--ll-knob')),opacity:Number(getComputedStyle(t).opacity),x:b.x+b.width/2,lens:getComputedStyle(t).backdropFilter};})()`);
+  const thumbState = parent => evaluate(`(()=>{const t=document.querySelector('${parent} .ll-glass-thumb'),b=t.getBoundingClientRect();return{lift:Number(t.style.getPropertyValue('--ll-thumb-lift')),knob:Number(t.style.getPropertyValue('--ll-knob')),opacity:Number(getComputedStyle(t).opacity),x:b.x+b.width/2,lens:getComputedStyle(t).backdropFilter,webgl:t.dataset.webGlassThumb==='webgl2'};})()`);
   const thumbLifted = (parent, x) => `(()=>{const t=document.querySelector('${parent} .ll-glass-thumb'),b=t.getBoundingClientRect();return Number(t.style.getPropertyValue('--ll-thumb-lift'))>.95&&Math.abs(b.x+b.width/2-${x})<1;})()`;
   await until(thumbLifted('.ll-fullscreen-volume', volumeRest.x));
   const volumeLens = await thumbState('.ll-fullscreen-volume');
-  assert.ok(volumeLens.lift > .95 && volumeLens.knob < .05 && volumeLens.lens.includes('url('),
+  assert.ok(volumeLens.lift > .95 && volumeLens.knob < .05 && (volumeLens.webgl || volumeLens.lens.includes('url(')),
     `held volume knob lifts into a clear lens: ${JSON.stringify(volumeLens)}`);
   assert.ok(Math.abs(volumeLens.x - volumeRest.x) < 1, 'the volume lens sits on the end of the fill under the pointer');
   await writeFile(resolve(out,'volume-active.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
@@ -1429,36 +1429,22 @@ try {
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-timeline input').style.getPropertyValue('--ll-fill')`), '',
     'with the lens gone, the played part follows playback again');
   await evaluate(`Spicetify.Player.seek(${seekBefore.progress});fixture.seeks.splice(${seekBefore.seeks});document.activeElement.blur();`);
-  const transportLayer = '.ll-transport-surface > canvas';
-  await until(`document.querySelectorAll('.ll-fullscreen-transport button.ll-fullscreen-secondary[data-web-glass]').length === 2`);
-  const savedSecondaryHidden = await evaluate(`(() => {
-    const buttons = [...document.querySelectorAll('.ll-fullscreen-transport .ll-fullscreen-secondary')];
-    const hidden = buttons.map(b => b.hidden);
-    for (const b of buttons) b.hidden = false;
-    return hidden;
-  })()`);
+  const glassLayer = '.ll-fullscreen > canvas:not(.ll-background)';
+  await until(`document.querySelector('.ll-fullscreen-exit')?.hasAttribute('data-web-glass') === true`);
   const hasTransportWebGL = await evaluate("!!document.createElement('canvas').getContext('webgl2')");
   if (hasTransportWebGL) {
-    await until(`document.querySelector('${transportLayer}')?.style.display === 'block'`);
-    assert.equal(await evaluate(`document.querySelectorAll('${transportLayer}').length`), 1, 'transport utility chips share one WebGL2 canvas');
-    assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-fullscreen-repeat'), '::after').content`), 'none',
-      'web-glass secondary buttons suppress the CSS ::after rim so rims do not double up');
+    await until(`document.querySelector('${glassLayer}')?.style.display === 'block'`);
+    assert.equal(await evaluate(`document.querySelectorAll('${glassLayer}').length`), 1, 'fullscreen controls share one WebGL2 glass canvas');
+    assert.equal(await evaluate(`document.querySelectorAll('.ll-fullscreen button[data-web-glass]').length`), 1,
+      'only visible permanent chips carry data-web-glass at rest');
+    assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-fullscreen-exit'), '::after').content`), 'none',
+      'web-glass buttons suppress the CSS ::after rim so rims do not double up');
     assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-play').hasAttribute('data-web-glass')`), false,
       'primary transport glyphs stay bare at rest without permanent glass orbs');
-    const repeatRest = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-repeat').getBoundingClientRect();return{x:b.x+b.width/2,y:b.y+b.height/2};})()`);
-    await command('Input.dispatchMouseEvent',{type:'mousePressed',x:repeatRest.x,y:repeatRest.y,button:'left',clickCount:1});
-    await until(`(parseFloat(getComputedStyle(document.querySelector('.ll-fullscreen-repeat')).getPropertyValue('--web-glass-scale'))||1) > 1.05`);
-    const repeatHeld = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-repeat'),cs=getComputedStyle(b);return{wgScale:parseFloat(cs.getPropertyValue('--web-glass-scale'))||1,pressing:b.classList.contains('ll-pressing')};})()`);
-    assert.ok(repeatHeld.wgScale > 1.05 && !repeatHeld.pressing, `web-glass drives secondary chip press without GlassPress fighting: ${JSON.stringify(repeatHeld)}`);
-    await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:repeatRest.x+60,y:repeatRest.y,button:'left',buttons:1});
-    await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:repeatRest.x+60,y:repeatRest.y,button:'left',clickCount:1});
-    await until(`getComputedStyle(document.querySelector('.ll-fullscreen-repeat')).getPropertyValue('--web-glass-scale').trim()===''`);
+    assert.equal(await evaluate(`document.querySelector('.ll-track-like').hasAttribute('data-web-glass')`), false,
+      'hidden buttons do not retain stale web-glass attributes');
   }
-  await evaluate(`(() => {
-    const hidden = ${JSON.stringify(savedSecondaryHidden)};
-    [...document.querySelectorAll('.ll-fullscreen-transport .ll-fullscreen-secondary')].forEach((b, i) => { b.hidden = hidden[i]; });
-  })()`);
-  const pressState = `(()=>{const b=document.querySelector('.ll-fullscreen-next'),cs=getComputedStyle(b),s=b.style.scale.split(' ').map(Number),t=b.style.translate.split(' ').map(parseFloat),i=b.querySelector('svg').getBoundingClientRect();return{press:Number(b.style.getPropertyValue('--ll-press')),wgScale:parseFloat(cs.getPropertyValue('--web-glass-scale'))||1,wgX:parseFloat(cs.getPropertyValue('--web-glass-x'))||0,wgY:parseFloat(cs.getPropertyValue('--web-glass-y'))||0,sx:s[0]||1,sy:s[1]??s[0]??1,tx:t[0]||0,ty:t[1]||0,pressing:b.classList.contains('ll-pressing'),lens:cs.backdropFilter,layer:b.hasAttribute('data-web-glass') && document.querySelector('${transportLayer}')?.style.display === 'block',icon:i.width/i.height,iconX:i.x+i.width/2};})()`;
+  const pressState = `(()=>{const b=document.querySelector('.ll-fullscreen-next'),cs=getComputedStyle(b),s=b.style.scale.split(' ').map(Number),t=b.style.translate.split(' ').map(parseFloat),i=b.querySelector('svg').getBoundingClientRect();return{press:Number(b.style.getPropertyValue('--ll-press')),wgScale:parseFloat(cs.getPropertyValue('--web-glass-scale'))||1,wgX:parseFloat(cs.getPropertyValue('--web-glass-x'))||0,wgY:parseFloat(cs.getPropertyValue('--web-glass-y'))||0,sx:s[0]||1,sy:s[1]??s[0]??1,tx:t[0]||0,ty:t[1]||0,pressing:b.classList.contains('ll-pressing'),lens:cs.backdropFilter,layer:b.hasAttribute('data-web-glass') && document.querySelector('${glassLayer}')?.style.display === 'block',icon:i.width/i.height,iconX:i.x+i.width/2};})()`;
   const pressRest = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-next').getBoundingClientRect(),i=document.querySelector('.ll-fullscreen-next svg').getBoundingClientRect();const e=document.querySelector('.ll-fullscreen-next'),k=parseFloat(getComputedStyle(e).getPropertyValue('--ll-fullscreen-scale'))||1;return{x:b.x+b.width/2,y:b.y+b.height/2,width:b.width,w:e.offsetWidth,h:e.offsetHeight,limit:Math.min(Math.max(e.offsetHeight*.42,8*k),18*k),icon:i.width/i.height,iconX:i.x+i.width/2,calls:transportCalls.length};})()`);
   await command('Input.dispatchMouseEvent',{type:'mousePressed',x:pressRest.x,y:pressRest.y,button:'left',clickCount:1});
   await until(`${pressState}.wgScale > 1.05 || ${pressState}.press > .95`);
@@ -1490,16 +1476,16 @@ try {
   await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:pressRest.x,y:pressRest.y,button:'left',clickCount:1});
   assert.deepEqual(await evaluate(`transportCalls.slice(${pressRest.calls})`), ['next'], 'a quick press still clicks the button');
   await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
-  await until(`(()=>{const b=document.querySelector('.ll-fullscreen-next'),cs=getComputedStyle(b);return b.style.scale===''&&cs.getPropertyValue('--web-glass-scale').trim()==='';})()`);
+  await until(`(()=>{const b=document.querySelector('.ll-fullscreen-next'),cs=getComputedStyle(b);return b.style.scale===''&&cs.getPropertyValue('--web-glass-scale').trim()===''&&!b.hasAttribute('data-web-glass');})()`);
   const exitRest = await evaluate(`(()=>{const r=document.querySelector('.ll-fullscreen-exit').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()`);
   await command('Input.dispatchMouseEvent',{type:'mousePressed',x:exitRest.x,y:exitRest.y,button:'left',clickCount:1});
-  await until(`Number(document.querySelector('.ll-fullscreen-exit').style.getPropertyValue('--ll-press')) > .9`);
-  const exitHeld = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-exit'),r=b.getBoundingClientRect(),s=b.style.scale.split(' ').map(Number);return{y:r.y+r.height/2,sx:s[0]||1};})()`);
-  assert.ok(exitHeld.sx > 1.05 && Math.abs(exitHeld.y - exitRest.y) < 2,
+  await until(`(()=>{const b=document.querySelector('.ll-fullscreen-exit'),cs=getComputedStyle(b);return (parseFloat(cs.getPropertyValue('--web-glass-scale'))||1) > 1.05 || Number(b.style.getPropertyValue('--ll-press')) > .9;})()`);
+  const exitHeld = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-exit'),cs=getComputedStyle(b),r=b.getBoundingClientRect(),s=b.style.scale.split(' ').map(Number);return{y:r.y+r.height/2,sx:s[0]||1,wgScale:parseFloat(cs.getPropertyValue('--web-glass-scale'))||1};})()`);
+  assert.ok((exitHeld.wgScale > 1.05 || exitHeld.sx > 1.05) && Math.abs(exitHeld.y - exitRest.y) < 2,
     `pressing the exit button swells it in place without jumping vertically: ${JSON.stringify({ exitRest, exitHeld })}`);
   await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:exitRest.x+80,y:exitRest.y,button:'left',buttons:1});
   await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:exitRest.x+80,y:exitRest.y,button:'left',clickCount:1});
-  await until(`document.querySelector('.ll-fullscreen-exit').style.scale === ''`);
+  await until(`(()=>{const b=document.querySelector('.ll-fullscreen-exit'),cs=getComputedStyle(b);return b.style.scale===''&&cs.getPropertyValue('--web-glass-scale').trim()==='';})()`);
   await evaluate(`transportCalls.splice(${pressRest.calls});document.activeElement.blur();`);
   await evaluate(`document.querySelector('.ll-fullscreen-mute-btn').focus()`);
   await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
@@ -1533,7 +1519,7 @@ try {
   await evaluate(`fixture.view.updateTrack({name:'Missing cover',metadata:{}})`);
   await wait(150); await untilArtwork(true);
   assert.equal(await artworkVisible(),true,'fullscreen retains artwork space when image is unavailable');
-  assert.equal(await evaluate("document.querySelectorAll('.ll-transport-surface canvas, .ll-transport-surface [data-web-glass]').length"), 0,
+  assert.equal(await evaluate("document.querySelectorAll('.ll-fullscreen > canvas:not(.ll-background), .ll-fullscreen [data-web-glass]').length"), 0,
     'missing artwork removes the glass layer and restores native transport styles');
   assert.ok(await evaluate(`document.querySelector('.ll-fullscreen-timeline').getBoundingClientRect().height>0`),'missing artwork does not hide playback');
   // Pointer light reaches only nearby glass; distant surfaces are switched off once, then not rewritten on every move.

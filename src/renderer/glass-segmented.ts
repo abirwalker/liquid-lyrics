@@ -3,7 +3,8 @@
 // a lens where it is, and a change carries it to the new label still lifted, its width easing to
 // the new label's. The chosen label is drawn inside the pill, under the lens, so it bends with it.
 // Unlike rust-glass's, it cannot be dragged.
-import { Spring, Thumb, type Size, type Tuning } from './glass-thumb';
+import { Spring, type Tuning } from '@abirwalker/web-glass';
+import { Thumb, type Size } from './glass-thumb';
 
 const TRAVEL: Tuning = { response: 0.36, damping: 0.8 };
 const WIDTH: Tuning = { response: 0.38, damping: 0.86 };

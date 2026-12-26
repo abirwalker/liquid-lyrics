@@ -1,9 +1,10 @@
 import './fullscreen.css';
 import type { MeshGradientRenderer } from '@applemusic-like-lyrics/core';
-import { transportGlass } from './transport-glass';
+import { fullscreenGlass, type FullscreenGlassButton } from './transport-glass';
 import { GlassPress } from './glass-press';
 import { GlassThumb } from './glass-thumb';
 import { LiveGlass } from './live-glass';
+import { ThumbGlass, type ThumbBackdrop } from './thumb-glass';
 import { TrackActions } from './track-actions';
 
 const SYMBOLS = {
@@ -99,12 +100,13 @@ export class FullscreenControls {
   private pendingVolume: number | null = null;
   private readonly glass: LiveGlass;
   private readonly press: GlassPress;
-  // Slightly sleeker thumb + dynamic sibling-gap clearance so the knob never crowds the speaker icons inside the 144px capsule.
-  private readonly volumeThumb = new GlassThumb(this.volumeRange, { rest: { width: 12, height: 8 }, lifted: { width: 28, height: 19 }, knob: true, clearance: 5 });
+  // Keep exact 14x8 resting pill and dynamically clear the 26x18 lifted lens from the speaker icons.
+  private readonly volumeThumb = new GlassThumb(this.volumeRange, { rest: { width: 14, height: 8 }, lifted: { width: 26, height: 18 }, knob: true, clearance: 1 });
   // The seek bar has no knob; the lens grows out of the end of the played part while it is held.
   private readonly seekThumb = new GlassThumb(this.seek, { rest: { width: 10, height: 6 }, lifted: { width: 32, height: 20 }, knob: false });
   private readonly releaseSeekThumb = (event: PointerEvent) => {
     if (!event.isPrimary) return;
+    this.seekHeld = false;
     this.seekThumb.hold(false);
     this.listenToSeekPointer(false);
   };
@@ -112,9 +114,14 @@ export class FullscreenControls {
     if (event.isPrimary) this.seekThumb.pointer(event.clientX);
   };
 
-  private readonly disposeTransportGlass?: () => void;
+  private readonly previousButton: HTMLButtonElement;
+  private readonly nextButton: HTMLButtonElement;
+  private readonly timelineElement: HTMLDivElement;
+  private disposeFullscreenGlass?: () => void;
+  private thumbBackdrop: ThumbBackdrop | null = null;
+  private thumbGlasses: ThumbGlass[] = [];
 
-  constructor(exit: () => void, background: MeshGradientRenderer | null = null) {
+  constructor(exit: () => void) {
     this.element.className = 'll-fullscreen-controls';
     const button = (name: string, icon: keyof typeof SYMBOLS, click: () => void) => {
       const node = document.createElement('button');
@@ -135,6 +142,8 @@ export class FullscreenControls {
     previous.className = 'll-fullscreen-prev';
     const next = button('Next track', 'next', () => globalThis.Spicetify?.Player.next?.());
     next.className = 'll-fullscreen-next';
+    this.previousButton = previous;
+    this.nextButton = next;
     previous.hidden = !player?.back;
     next.hidden = !player?.next;
     this.play = button('Play', 'play', () => globalThis.Spicetify?.Player.togglePlay?.());
@@ -152,6 +161,7 @@ export class FullscreenControls {
 
     const timeline = document.createElement('div');
     timeline.className = 'll-fullscreen-timeline';
+    this.timelineElement = timeline;
     this.seek.type = 'range';
     this.seek.min = '0';
     this.seek.step = '1';
@@ -180,8 +190,6 @@ export class FullscreenControls {
       }
       this.seekPointerFocused = document.activeElement !== this.seek;
     });
-    this.seek.addEventListener('pointerup', () => { this.seekHeld = false; });
-    this.seek.addEventListener('pointercancel', () => { this.seekHeld = false; });
     this.seek.addEventListener('change', () => {
       const value = Number(this.seek.value);
       globalThis.Spicetify?.Player.seek(value);
@@ -196,11 +204,7 @@ export class FullscreenControls {
     this.seek.addEventListener('blur', () => { this.dragging = false; });
 
     timeline.append(this.seek, this.seekThumb.element, this.elapsed, this.remaining);
-    const surface = document.createElement('div');
-    surface.className = 'll-transport-surface';
-    surface.append(transport);
-    this.element.append(timeline, surface, this.trackActions.element, this.trackActions.menu);
-    if (background) this.disposeTransportGlass = transportGlass(surface, background);
+    this.element.append(timeline, transport, this.trackActions.element, this.trackActions.menu);
 
     this.volume.className = 'll-fullscreen-volume ll-fullscreen-top-right-capsule';
     this.muteBtn = document.createElement('button');
@@ -299,6 +303,65 @@ export class FullscreenControls {
     }
   }
 
+  /** Attaches the shared WebGL2 glass layer and slider thumb lenses once mounted in `overlay`. */
+  mountGlass(overlay: HTMLElement, background: MeshGradientRenderer | null) {
+    this.disposeGlassLayers();
+    if (!background) return;
+    const trackButtons = [...this.trackActions.element.querySelectorAll<HTMLElement>(':scope > button')];
+    const buttons: FullscreenGlassButton[] = [
+      { element: this.exitButton, kind: 'exit' },
+      ...trackButtons.map(element => ({ element, kind: 'bloom' as const })),
+      { element: this.shuffle, kind: 'bloom', toggle: true },
+      { element: this.repeat, kind: 'bloom', toggle: true },
+      { element: this.previousButton, kind: 'bloom' },
+      { element: this.play, kind: 'bloom' },
+      { element: this.nextButton, kind: 'bloom' },
+    ];
+    const buttonEls = buttons.map(spec => spec.element);
+    const seekGlass = new ThumbGlass({
+      host: this.timelineElement,
+      track: this.seek,
+      thumb: this.seekThumb,
+      getBackdrop: () => this.thumbBackdrop,
+      fillAlpha: 0.78,
+      onFallback: () => this.glass.setSuspended([this.seekThumb.element], false),
+    });
+    const volumeGlass = new ThumbGlass({
+      host: this.volume,
+      track: this.volumeRange,
+      thumb: this.volumeThumb,
+      getBackdrop: () => this.thumbBackdrop,
+      fillAlpha: 0.5,
+      capsule: true,
+      onFallback: () => this.glass.setSuspended([this.volumeThumb.element], false),
+    });
+    this.thumbGlasses = [seekGlass, volumeGlass];
+    this.disposeFullscreenGlass = fullscreenGlass(overlay, background, {
+      buttons,
+      onActiveChange: active => {
+        const targets = [...buttonEls];
+        if (!active || seekGlass.isAvailable) targets.push(this.seekThumb.element);
+        if (!active || volumeGlass.isAvailable) targets.push(this.volumeThumb.element);
+        this.glass.setSuspended(targets, active);
+      },
+      onSample: (canvas, host) => {
+        this.thumbBackdrop = { canvas, host };
+        for (const thumb of this.thumbGlasses) thumb.refresh();
+      },
+      onHide: () => {
+        this.thumbBackdrop = null;
+        for (const thumb of this.thumbGlasses) thumb.hide();
+      },
+    });
+  }
+
+  private disposeGlassLayers() {
+    this.disposeFullscreenGlass?.();
+    this.disposeFullscreenGlass = undefined;
+    this.thumbBackdrop = null;
+    for (const thumb of this.thumbGlasses.splice(0)) thumb.dispose();
+  }
+
   dispose() {
     clearTimeout(this.volumeCollapseTimer);
     this.flushVolume();
@@ -311,7 +374,7 @@ export class FullscreenControls {
     this.listenToSeekPointer(false);
     this.volumeThumb.dispose();
     this.seekThumb.dispose();
-    this.disposeTransportGlass?.();
+    this.disposeGlassLayers();
     this.press.dispose();
     this.glass.dispose();
     this.trackActions.dispose();
