@@ -72,6 +72,20 @@ export function runChecks(liveTTML?: string) {
   check(fromTTML('binilyrics', '<tt><p begin="1" dur="2s">Unsupported</p></tt>') === null, 'Unsupported timing profile fails explicitly');
   const lrcTtml = '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" lrc:timing="Line"><body dur="4:08.827"><div begin="17.782" end="50.766"><p begin="17.782" end="21.492">Runaway</p></div></body></tt>';
   check(fromTTML('binilyrics', lrcTtml)?.lines[0].timing === 'line', 'Bini accepts lrc.red container timing');
+  const roses = '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" lrc:timing="Line">' +
+    '<body dur="3:31.471"><div begin="3:04.867" end="3:31.827"><p begin="3:28.699" end="3:31.827">Last</p></div></body></tt>';
+  check(fromTTML('binilyrics', roses, 222000)?.lines[0].endMs === 211827, 'Roses keeps the final line within Spotify playback');
+  const shortBody = roses.replace('3:31.471', '3:05.000').replace('<p ', '<p begin="3:06" end="3:07">Earlier</p><p ');
+  check(fromTTML('binilyrics', shortBody, 211827)?.lines.length === 2, 'Multiple lines can follow the declared duration up to the track end');
+  check(fromTTML('binilyrics', roses, 208700)?.lines[0].endMs === 211827, 'Bini keeps the original end when the final line starts during playback');
+  check(fromTTML('binilyrics', roses, 208699) === null && fromTTML('binilyrics', roses, 208698) === null,
+    'Bini rejects a line starting at or after playback ends');
+  check(fromTTML('binilyrics', roses)?.lines[0].endMs === 211827 && fromTTML('binilyrics', shortBody, 0) === null,
+    'Missing or invalid playback duration falls back to the TTML duration');
+  const finalWord = roses.replace('>Last</p>', '><span begin="3:30" end="3:31.827">Last</span></p>');
+  check(fromTTML('binilyrics', finalWord, 209000)?.lines[0].segments[0].endMs === 211827, 'A final word can extend beyond playback');
+  check(fromTTML('binilyrics', finalWord.replace('3:30"', '3:32"'), 209000) === null, 'Reversed final word timing is still invalid');
+  check(fromTTML('amll', roses, 222000) === null, 'AMLL still requires the declared duration to cover the final line');
   check(fromTTML('binilyrics', lrcTtml.replace(' end="50.766"', ' end="16.000"')) === null,
     'Bini rejects invalid lrc.red container bounds');
   check(fromTTML('binilyrics', lrcTtml.replace(' lrc:timing="Line"', '')) === null,

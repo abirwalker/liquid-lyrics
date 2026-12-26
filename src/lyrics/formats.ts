@@ -81,20 +81,9 @@ function readRomanization(text: Element): { line: string; byStart: Map<number, s
   return { line: line.replace(/\s+/g, ' ').trim(), byStart };
 }
 
-function supportsAmllTiming(xml: Document): boolean {
-  const body = Array.from(xml.getElementsByTagName('*')).find(el => el.localName === 'body');
+function supportsAmllTiming(body: Element | undefined, bodyDuration: number | null): boolean {
   if (body) {
     if (body.hasAttribute('begin') || body.hasAttribute('end')) return false;
-    let bodyDuration: number | null = null;
-    if (body.hasAttribute('dur')) {
-      try {
-        const dur = time(body.getAttribute('dur'));
-        if (dur === null || dur <= 0) return false;
-        bodyDuration = dur;
-      } catch {
-        return false;
-      }
-    }
 
     for (const div of Array.from(body.getElementsByTagName('*')).filter(el => el.localName === 'div')) {
       if (div.hasAttribute('dur')) return false;
@@ -135,7 +124,7 @@ function supportsAmllTiming(xml: Document): boolean {
   return true;
 }
 
-export function fromTTML(source: string, input: unknown): LyricsResult | null {
+export function fromTTML(source: string, input: unknown, durationMs?: number): LyricsResult | null {
   if (typeof input !== 'string' || /<!DOCTYPE/i.test(input)) return null;
   try {
     const xml = new DOMParser().parseFromString(input, 'application/xml');
@@ -149,6 +138,16 @@ export function fromTTML(source: string, input: unknown): LyricsResult | null {
       (lrcTiming?.toLowerCase() === 'word' || lrcTiming?.toLowerCase() === 'line');
     // A user's file can come from any TTML tool, so it gets the container timing AMLL's files use.
     const containerTiming = source === 'amll' || source === 'file' || lrcProfile;
+    let playbackEnd: number | null = null;
+    if (containerTiming) {
+      const body = Array.from(xml.getElementsByTagName('*')).find(el => el.localName === 'body');
+      const duration = time(body?.getAttribute('dur') ?? null);
+      if (duration !== null && duration <= 0) return null;
+      if (!supportsAmllTiming(body, lrcProfile ? null : duration)) return null;
+      if (lrcProfile) {
+        playbackEnd = durationMs !== undefined && Number.isSafeInteger(durationMs) && durationMs > 0 ? durationMs : duration;
+      }
+    }
     for (const element of Array.from(xml.getElementsByTagName('*'))) {
       if (element.getAttribute('timeContainer') === 'seq') return null;
       if (!containerTiming) {
@@ -157,7 +156,6 @@ export function fromTTML(source: string, input: unknown): LyricsResult | null {
             (element.hasAttribute('begin') || element.hasAttribute('end')) && !appleProfile) return null;
       }
     }
-    if (containerTiming && !supportsAmllTiming(xml)) return null;
     // AMLL's community files are not Apple's, and their romanization is rare enough to skip.
     const romanByKey = source === 'amll' ? new Map<string, Element>() : romanizedLines(xml);
     const lines: Line[] = [];
@@ -189,6 +187,7 @@ export function fromTTML(source: string, input: unknown): LyricsResult | null {
       const nonemptySegments = segments.filter(segment => segment.text.length > 0);
       const text = nonemptySegments.map(segment => segment.text).join('');
       if (!text.trim()) continue;
+      if (playbackEnd !== null && startMs !== null && startMs >= playbackEnd) return null;
       const hasWordTiming = segments.some(segment => segment.text.trim() && segment.startMs !== null);
       if (hasWordTiming && startMs === null) return null;
       const key = Array.from(paragraph.attributes).find(attribute => attribute.localName === 'key')?.value;

@@ -31,8 +31,8 @@ function isBiniItem(value: unknown): value is BiniItem {
     (value.duration === undefined || (typeof value.duration === 'number' && Number.isFinite(value.duration)));
 }
 
-export function adaptBiniLyrics(ttml: unknown): LyricsResult | null {
-  return fromTTML('binilyrics', ttml);
+export function adaptBiniLyrics(ttml: unknown, durationMs?: number): LyricsResult | null {
+  return fromTTML('binilyrics', ttml, durationMs);
 }
 
 export function createBiniSearchPlan(query: LyricsQuery): BiniSearchPlan | null {
@@ -164,7 +164,7 @@ export function createBiniLyricsProvider(): LyricsProvider {
           }
           if (!lyricsResponse.ok) continue;
           try {
-            const result = adaptBiniLyrics(await lyricsResponse.text());
+            const result = adaptBiniLyrics(await lyricsResponse.text(), query.durationMs);
             if (requestSignal.aborted) break;
             if (result) {
               if (result.lines.some(line => line.timing === 'word')) return result;
