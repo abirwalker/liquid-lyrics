@@ -564,11 +564,6 @@
   padding: clamp(8px, 3vw, 24px);
 }
 .ll-lyrics-file .ll-jp-prompt-actions { flex-wrap: wrap; }
-.ll-lyrics-file .ll-import-browse {
-  align-self: center;
-  margin-top: 8px;
-  font-size: 13px;
-}
 .ll-lyrics-file-song {
   display: flex;
   gap: 12px;
