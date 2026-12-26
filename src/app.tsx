@@ -166,7 +166,7 @@ async function main() {
   }
 
   const openLyrics = () => {
-    if (lyricsView.getIsVisible() || isLyricsRoute()) return;
+    if (isLyricsRoute()) return;
     if (history) {
       previousPath = history.location.pathname;
       openedFromButton = true;
@@ -453,6 +453,9 @@ async function main() {
     }
     closeImport = showLyricsFileSheet({
       target, files, choices: importChoices(target, queue, [...recent.values()].reverse()),
+      beforePick: () => {
+        if (lyricsView.exitFullscreen(true)) openLyrics();
+      },
       remove: () => removeLyricsFile(target.spotifyId),
       saved: ids => {
         const { item, query } = controller.getState();

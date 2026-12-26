@@ -9,6 +9,7 @@ export interface LyricsFileSheetOptions {
   target: ImportTarget;
   choices: ImportTarget[];
   files: File[];
+  beforePick?(): void;
   saved(ids: string[]): void;
   remove(): Promise<void>;
 }
@@ -105,24 +106,12 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
 
   const actions = document.createElement('div');
   actions.className = 'll-jp-prompt-actions';
-  const restore = textButton('Return to fullscreen');
-  restore.hidden = true;
-  const fullscreen = document.fullscreenElement;
-  const updateRestore = () => {
-    restore.hidden = !fullscreen?.matches('#liquid-lyrics-overlay.ll-fullscreen') || !!document.fullscreenElement;
-  };
-  restore.addEventListener('click', () => {
-    if (fullscreen?.isConnected && fullscreen.classList.contains('ll-fullscreen')) {
-      void fullscreen.requestFullscreen().catch(() => showError('Spotify couldn’t restore fullscreen. Your lyrics are still open.'));
-    }
-  });
   const cancel = textButton('Cancel');
   const submit = textButton('Use pasted lyrics', true);
   submit.disabled = true;
-  actions.append(restore, cancel, submit);
+  actions.append(cancel, submit);
 
   card.append(closeButton(), title, song, currentRow, drop, paste, status, actions);
-  updateRestore();
   backdrop.append(card);
   const glass = new LiveGlass([card]);
 
@@ -163,7 +152,6 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     preview?.list.remove();
     preview = undefined;
     song.hidden = drop.hidden = paste.hidden = false;
-    updateRestore();
     currentRow.hidden = !currentName.textContent;
     title.textContent = currentRow.hidden ? 'Add lyrics' : 'Replace lyrics';
     submit.textContent = currentRow.hidden ? 'Use pasted lyrics' : 'Replace with pasted lyrics';
@@ -188,7 +176,10 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     cancel.textContent = 'Back';
     status.before(next.list);
   }
-  drop.addEventListener('click', () => void run(async () => review(await pickLyricsFiles())));
+  drop.addEventListener('click', () => void run(async () => {
+    options.beforePick?.();
+    await review(await pickLyricsFiles());
+  }));
   card.addEventListener('paste', event => {
     const files = Array.from(event.clipboardData?.files ?? []);
     if (!files.length) return;
@@ -284,13 +275,11 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     if (current === dismiss) current = null;
     glass.dispose();
     document.removeEventListener('keydown', onKey, true);
-    document.removeEventListener('fullscreenchange', updateRestore);
     unmount();
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
   }
 
   document.addEventListener('keydown', onKey, true);
-  document.addEventListener('fullscreenchange', updateRestore);
   current = dismiss;
   const unmount = mountSheet(backdrop);
   void run(async () => {

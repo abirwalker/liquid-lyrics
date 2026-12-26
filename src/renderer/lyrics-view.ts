@@ -1065,14 +1065,11 @@ export class LyricsView {
 
   private onFullscreenChange = () => {
     if (!this.fullscreen || document.fullscreenElement === this.overlay) return;
-    // Opening the system picker can temporarily exit browser fullscreen. Tearing
-    // down the player here would also discard the user's fullscreen controls.
-    if (!document.fullscreenElement && this.overlay.querySelector('.ll-lyrics-picker')) return;
     this.exitFullscreen();
   };
 
-  public exitFullscreen() {
-    if (!this.fullscreen) return;
+  public exitFullscreen(returnToMain = this.returnToMain) {
+    if (!this.fullscreen) return false;
     this.fullscreen = false;
     document.documentElement.style.overflow = this.rootOverflow;
     document.body.style.overflow = this.bodyOverflow;
@@ -1093,10 +1090,11 @@ export class LyricsView {
     this.overlay.removeAttribute('aria-label');
     this.host?.prepend(this.overlay);
     this.trackPanel.setFullscreen(false);
-    if (!this.returnToMain) this.unmount();
+    if (!returnToMain) this.unmount();
     else this.player.calcLayout(LayoutReason.Resize);
     this.fullscreenTrigger?.focus();
     this.fullscreenTrigger = null;
+    return true;
   }
 
   public mount() {

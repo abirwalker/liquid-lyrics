@@ -244,7 +244,8 @@ Object.assign(window, { fixture: {
   measure, seeks, visibility, closeSettings,
   openImport: () => {
     const target = { song: 'Fixture song', artist: 'Fixture artist', spotifyId: 'test' };
-    showLyricsFileSheet({ target, choices: [target], files: [], saved: () => {}, remove: async () => {} });
+    showLyricsFileSheet({ target, choices: [target], files: [], beforePick: () => view.exitFullscreen(true),
+      saved: () => {}, remove: async () => {} });
   },
   openSettings: () => openSettings({ version: '1.0.0', reloadLyrics: () => {}, showWhatsNew: () => {}, applyRomanization: () => view.refreshRomanization(), addLyricsFile: async () => null }),
   setSeekLag: (ms: number) => { seekLagMs = ms; },
