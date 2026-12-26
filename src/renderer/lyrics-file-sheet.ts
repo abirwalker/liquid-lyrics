@@ -106,10 +106,21 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
 
   const actions = document.createElement('div');
   actions.className = 'll-jp-prompt-actions';
+  const restore = textButton('Return to fullscreen');
+  restore.hidden = true;
+  const fullscreen = document.fullscreenElement;
+  const updateRestore = () => {
+    restore.hidden = !fullscreen?.matches('#liquid-lyrics-overlay.ll-fullscreen') || !!document.fullscreenElement;
+  };
+  restore.addEventListener('click', () => {
+    if (fullscreen?.isConnected && fullscreen.classList.contains('ll-fullscreen')) {
+      void fullscreen.requestFullscreen().catch(() => showError('Spotify couldn’t restore fullscreen. Your lyrics are still open.'));
+    }
+  });
   const cancel = textButton('Cancel');
   const submit = textButton('Use pasted lyrics', true);
   submit.disabled = true;
-  actions.append(cancel, submit);
+  actions.append(restore, cancel, submit);
 
   card.append(closeButton(), title, song, currentRow, drop, paste, status, actions);
   backdrop.append(card);
@@ -264,11 +275,13 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     if (current === dismiss) current = null;
     glass.dispose();
     document.removeEventListener('keydown', onKey, true);
+    document.removeEventListener('fullscreenchange', updateRestore);
     unmount();
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
   }
 
   document.addEventListener('keydown', onKey, true);
+  document.addEventListener('fullscreenchange', updateRestore);
   current = dismiss;
   const unmount = mountSheet(backdrop);
   void run(async () => {

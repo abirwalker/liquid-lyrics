@@ -18,19 +18,36 @@ function timingName(result: LyricsResult): string {
 
 export function pickLyricsFiles(): Promise<File[]> {
   return new Promise(resolve => {
+    const fullscreen = document.fullscreenElement;
+    const host = fullscreen instanceof HTMLElement && fullscreen.matches('#liquid-lyrics-overlay.ll-fullscreen')
+      ? fullscreen : null;
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = true;
     input.accept = LYRICS_FILE_EXTENSIONS.join(',');
     input.hidden = true;
+    input.className = 'll-lyrics-picker';
+    let sawExit = false;
+    const recordExit = () => { sawExit = !document.fullscreenElement; };
+    if (host) document.addEventListener('fullscreenchange', recordExit);
     const done = () => {
       const files = Array.from(input.files ?? []);
-      input.remove();
+      document.removeEventListener('fullscreenchange', recordExit);
+      // The change/cancel event can arrive before the queued fullscreenchange.
+      if (host && !document.fullscreenElement && !sawExit) {
+        document.addEventListener('fullscreenchange', () => input.remove(), { once: true });
+      } else input.remove();
+      // Some Chromium hosts leave element fullscreen for an OS file dialog.
+      // Keep the full-window player if the host requires another user gesture.
+      if (host?.isConnected && host.classList.contains('ll-fullscreen') && !document.fullscreenElement &&
+          navigator.userActivation.isActive) {
+        void host.requestFullscreen().catch(() => {});
+      }
       resolve(files);
     };
     input.addEventListener('change', done, { once: true });
     input.addEventListener('cancel', done, { once: true });
-    document.body.append(input);
+    (host ?? document.body).append(input);
     input.click();
   });
 }

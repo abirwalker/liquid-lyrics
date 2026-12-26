@@ -1414,6 +1414,39 @@ try {
   await command('Runtime.evaluate',{expression:'fixture.view.enterFullscreen()',userGesture:true});
   await wait(400); await until(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`);
   assert.equal(await evaluate(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`),true,'real browser fullscreen enters on user activation');
+  for (const pick of [false, true]) {
+    await evaluate(`fixture.openImport()`);
+    await until(`document.querySelector('.ll-lyrics-drop:enabled') !== null`);
+    // Simulate a host leaving element fullscreen while its OS picker is open.
+    await evaluate(`(() => {
+      document.addEventListener('click', function intercept(event) {
+        if (!event.target.matches('.ll-lyrics-picker')) return;
+        document.removeEventListener('click', intercept, true);
+        event.preventDefault();
+        window.pickerHost = event.target.parentElement;
+        void document.exitFullscreen();
+      }, true);
+      document.querySelector('.ll-lyrics-drop').click();
+    })()`);
+    await until(`!document.fullscreenElement && document.querySelector('.ll-lyrics-file')?.closest('.ll-settings-backdrop')?.parentElement === document.body`);
+    assert.equal(await evaluate(`pickerHost === document.querySelector('.ll-fullscreen') && !!pickerHost.querySelector('.ll-fullscreen-controls')`),
+      true, 'native chooser keeps the original fullscreen controls mounted');
+    await evaluate(`(() => {
+      const input = document.querySelector('.ll-lyrics-picker');
+      if (${pick}) {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File(['Test'], 'fixture.txt'));
+        input.files = transfer.files;
+      }
+      input.dispatchEvent(new Event('${pick ? 'change' : 'cancel'}'));
+    })()`);
+    await until(`!document.querySelector('.ll-lyrics-picker') && !!document.querySelector('${pick ? '.ll-import-row' : '.ll-lyrics-drop:enabled'}')`);
+    if (!await evaluate('!!document.fullscreenElement')) {
+      await command('Runtime.evaluate',{expression:`document.querySelector('.ll-lyrics-file .ll-jp-prompt-actions button:first-child').click()`,userGesture:true});
+    }
+    await until(`document.fullscreenElement === pickerHost && pickerHost.contains(document.querySelector('.ll-lyrics-file'))`);
+    await evaluate(`document.querySelector('.ll-lyrics-file .ll-settings-close').click()`);
+  }
   // Full screen draws only the full-screen element, so a sheet outside it would stay hidden.
   await evaluate('fixture.openSettings()');
   assert.equal(await evaluate("document.fullscreenElement.contains(document.querySelector('.ll-settings-backdrop'))"),true,'settings open on top of full screen');

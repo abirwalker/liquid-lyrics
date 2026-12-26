@@ -1064,7 +1064,11 @@ export class LyricsView {
   }
 
   private onFullscreenChange = () => {
-    if (this.fullscreen && document.fullscreenElement !== this.overlay) this.exitFullscreen();
+    if (!this.fullscreen || document.fullscreenElement === this.overlay) return;
+    // Opening the system picker can temporarily exit browser fullscreen. Tearing
+    // down the player here would also discard the user's fullscreen controls.
+    if (!document.fullscreenElement && this.overlay.querySelector('.ll-lyrics-picker')) return;
+    this.exitFullscreen();
   };
 
   public exitFullscreen() {
