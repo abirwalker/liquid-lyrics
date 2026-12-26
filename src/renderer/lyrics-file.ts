@@ -16,19 +16,20 @@ function timingName(result: LyricsResult): string {
   return 'without timing';
 }
 
-/** Opens the system file picker; resolves to null when the user closes it without a file. */
-export function pickLyricsFile(): Promise<File | null> {
+export function pickLyricsFiles(): Promise<File[]> {
   return new Promise(resolve => {
     const input = document.createElement('input');
     input.type = 'file';
+    input.multiple = true;
     input.accept = LYRICS_FILE_EXTENSIONS.join(',');
     input.hidden = true;
-    const done = (file: File | null) => {
+    const done = () => {
+      const files = Array.from(input.files ?? []);
       input.remove();
-      resolve(file);
+      resolve(files);
     };
-    input.addEventListener('change', () => done(input.files?.[0] ?? null), { once: true });
-    input.addEventListener('cancel', () => done(null), { once: true });
+    input.addEventListener('change', done, { once: true });
+    input.addEventListener('cancel', done, { once: true });
     document.body.append(input);
     input.click();
   });
@@ -74,7 +75,12 @@ async function saveLyrics(
   durationMs: number | undefined,
   store: LyricsFileStore,
 ): Promise<LyricsFileOutcome> {
-  const parsed = parseLyricsFile(name, text, durationMs);
+  let parsed;
+  try {
+    parsed = parseLyricsFile(name, text, durationMs);
+  } catch {
+    return { ok: false, message: `Couldn't parse ${label}. Check the file format.` };
+  }
   if (!parsed) return { ok: false, message: `Couldn't find lyrics in ${label}. ${READABLE}` };
   const saved = await store.set({ spotifyId, name, format: parsed.format, result: parsed.result, savedAt: Date.now() });
   if (!saved) return { ok: false, message: "Couldn't save the lyrics. Spotify may be out of storage space." };

@@ -1,6 +1,8 @@
 import { fetchLyrics } from '../src/lyrics/chain';
+import { importChoices, importTarget, matchLyricsFile } from '../src/lyrics/import-targets';
 import { fromEnhancedLRC, fromLYS, fromQRC, fromSubtitles, fromYRC, parseLyricsFile, USER_FILE_SOURCE } from '../src/lyrics/file-formats';
 import { importLyricsFile, importPastedLyrics } from '../src/renderer/lyrics-file';
+import { previewFiles } from '../src/renderer/lyrics-file-preview';
 import { LyricsCache } from '../src/storage/cache';
 import { isMarkedInstrumental, setMarkedInstrumental } from '../src/storage/instrumental-marks';
 import { createLyricsFileStore } from '../src/storage/lyrics-files';
@@ -16,6 +18,19 @@ export async function runLyricsFileChecks() {
     if (!ok) throw new Error(message);
     checks++;
   }
+
+  const track = { uri: 'spotify:track:first', metadata: { title: 'Northern Lights', artist_name: 'Coast', duration: '185000' } };
+  const locked = importTarget(track)!;
+  track.metadata.title = 'Another song';
+  check(locked.song === 'Northern Lights', 'The target retains its title when playback changes');
+  const queue = { nextTracks: [{ contextTrack: { ...track, uri: 'spotify:track:second' } }] };
+  const choices = importChoices(locked, queue, [locked, { ...locked, spotifyId: 'live', durationMs: 240000 }]);
+  check(choices.length === 3 && choices[0] === locked, 'Queue entries and recent songs use unique Spotify IDs');
+  check(matchLyricsFile('Coast - Another_song.lrc', '', choices)?.spotifyId === 'second', 'An artist and title filename matches');
+  check(!matchLyricsFile('Northern Lights.txt', '', choices), 'Ambiguous recordings need a manual choice');
+  check(matchLyricsFile('01.lrc', '[ti:Northern Lights]\n[ar:Coast]\n[length:03:05]', choices) === locked,
+    'Tagged title, artist and length identify a recording');
+  check(!matchLyricsFile('Another song.lrc', '[ar:Other]', choices), 'A conflicting artist prevents a match');
 
   const lrc = parseLyricsFile('song.lrc', '﻿[ar:Artist]\n[00:01.00]Hello there\n[00:03.50]Second line\n[00:05.00]\n', 8000);
   check(lrc?.format === 'lrc' && lrc.result.source === USER_FILE_SOURCE && lrc.result.lines.length === 2 &&
@@ -90,6 +105,27 @@ export async function runLyricsFileChecks() {
     'TTML whose lines sit outside their section is rejected, not shown at the wrong time');
 
   const store = createLyricsFileStore('liquid-lyrics-files-test', 'liquid-lyrics:lyrics-files-test');
+  await store.clear();
+  const submit = document.createElement('button');
+  const batch = await previewFiles([new File(['First fixture'], 'Another song.txt'),
+    new File(['Second fixture'], 'unmatched.txt')], choices, submit, store);
+  const [first, second] = batch.list.querySelectorAll('select');
+  check(first.value === 'second' && !second.value && submit.disabled, 'Unmatched files require an explicit decision');
+  second.value = first.value;
+  second.dispatchEvent(new Event('change'));
+  check(submit.disabled && (await batch.save()).failed && store.count() === 0, 'Duplicate assignments cannot overwrite one another');
+  second.value = locked.spotifyId;
+  second.dispatchEvent(new Event('change'));
+  check(!submit.disabled && store.count() === 0, 'Preview does not write before confirmation');
+  check((await batch.save()).ids.length === 2 && (await store.get('first'))?.name === 'unmatched.txt',
+    'Import stores each file against the chosen track');
+  const replace = await previewFiles([new File(['New fixture'], 'new.txt')], choices, submit, store);
+  check(submit.disabled && (await replace.save()).failed, 'Replacement requires consent');
+  const consent = replace.list.querySelector('input')!;
+  consent.checked = true;
+  consent.dispatchEvent(new Event('change'));
+  check(!submit.disabled && !(await replace.save()).failed && (await store.get('first'))?.name === 'new.txt',
+    'Confirmed single import replaces only the locked track');
   await store.clear();
   const entry = { spotifyId: 'fileTrack', name: 'song.lrc', format: lrc!.format, result: lrc!.result, savedAt: 1 };
   check(await store.set(entry) && store.has('fileTrack') && store.count() === 1, 'Saving a file indexes its song');

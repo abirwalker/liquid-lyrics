@@ -131,6 +131,8 @@ Liquid Lyrics checks BiniLyrics and LyricsPlus first. If neither returns synced 
 
 You can also use your own lyrics for a song. Drop a file on the lyrics view, or choose **Add lyrics file** in the full-screen menu or **Add file** in Liquid Lyrics settings. It reads TTML (including files from AMLL's tools), LRC and enhanced LRC, SRT, WebVTT, YRC, QRC, LYS and plain text. Your file is saved for that song and shows instead of the lyrics Liquid Lyrics finds, until you remove it.
 
+The dialog keeps the song you opened it on, even if playback moves on. You can also choose or drop up to 50 files at once. Liquid Lyrics suggests songs from your queue and recent tracks in this session using filenames and LRC tags. Check each match, choose a different song or skip a file before importing. Replacing saved files requires confirmation.
+
 ## Changelog
 
 See the [changelog](Extension/CHANGELOG.md) for release notes.
