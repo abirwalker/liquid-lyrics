@@ -1414,6 +1414,19 @@ try {
   await command('Runtime.evaluate',{expression:'fixture.view.enterFullscreen()',userGesture:true});
   await wait(400); await until(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`);
   assert.equal(await evaluate(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`),true,'real browser fullscreen enters on user activation');
+  await evaluate('fixture.openImport()');
+  await until(`!!document.querySelector('.ll-lyrics-drop:enabled')`);
+  await evaluate(`document.querySelector('.ll-lyrics-drop').click()`);
+  assert.equal(await evaluate(`document.fullscreenElement?.contains(document.activeElement) &&
+    document.activeElement.matches('.ll-lyrics-paste') && !document.querySelector('.ll-lyrics-picker')`), true,
+    'clicking the fullscreen drop area focuses paste without launching a native picker');
+  await evaluate(`(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['Fixture'], 'lyrics.txt'));
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', {clipboardData:transfer, bubbles:true}));
+  })()`);
+  await until(`!!document.fullscreenElement?.querySelector('.ll-import-row')`);
+  await evaluate(`document.querySelector('.ll-lyrics-file .ll-settings-close').click()`);
   for (const pick of [false, true]) {
     await evaluate(`fixture.openImport()`);
     await until(`document.querySelector('.ll-lyrics-drop:enabled') !== null`);
@@ -1426,7 +1439,7 @@ try {
         window.pickerHost = event.target.parentElement;
         void document.exitFullscreen();
       }, true);
-      document.querySelector('.ll-lyrics-drop').click();
+      document.querySelector('.ll-import-browse').click();
     })()`);
     await until(`!document.fullscreenElement && document.querySelector('.ll-lyrics-file')?.closest('.ll-settings-backdrop')?.parentElement === document.body`);
     assert.equal(await evaluate(`pickerHost === document.querySelector('.ll-fullscreen') && !!pickerHost.querySelector('.ll-fullscreen-controls')`),

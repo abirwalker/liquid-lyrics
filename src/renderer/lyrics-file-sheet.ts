@@ -79,14 +79,14 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
   };
   showCurrent(null);
 
-  // A button, so the drop area is also the keyboard way in to the file picker.
   const drop = document.createElement('button');
   drop.type = 'button';
   drop.className = 'll-lyrics-drop';
   const dropTitle = document.createElement('strong');
   dropTitle.textContent = 'Drop lyrics files here';
   const dropHint = document.createElement('span');
-  dropHint.textContent = 'or click to choose one or more files';
+  const browse = textButton('Browse files (leaves fullscreen)');
+  browse.classList.add('ll-import-browse');
   const formats = document.createElement('span');
   formats.className = 'll-lyrics-drop-formats';
   formats.textContent = 'TTML, LRC, SRT, WebVTT, YRC, QRC, LYS or text';
@@ -111,6 +111,9 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
   const fullscreen = document.fullscreenElement;
   const updateRestore = () => {
     restore.hidden = !fullscreen?.matches('#liquid-lyrics-overlay.ll-fullscreen') || !!document.fullscreenElement;
+    const inFullscreen = !!document.fullscreenElement;
+    browse.hidden = !inFullscreen || drop.hidden;
+    dropHint.textContent = inFullscreen ? 'or click to focus the paste area' : 'or click to choose one or more files';
   };
   restore.addEventListener('click', () => {
     if (fullscreen?.isConnected && fullscreen.classList.contains('ll-fullscreen')) {
@@ -122,7 +125,8 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
   submit.disabled = true;
   actions.append(restore, cancel, submit);
 
-  card.append(closeButton(), title, song, currentRow, drop, paste, status, actions);
+  card.append(closeButton(), title, song, currentRow, drop, browse, paste, status, actions);
+  updateRestore();
   backdrop.append(card);
   const glass = new LiveGlass([card]);
 
@@ -131,7 +135,7 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
   let closed = false;
   const setBusy = (value: boolean) => {
     busy = value;
-    for (const button of [drop, remove, cancel]) button.disabled = value;
+    for (const button of [drop, browse, remove, cancel]) button.disabled = value;
     if (!preview) submit.disabled = value || !paste.value.trim();
     paste.disabled = value;
   };
@@ -163,6 +167,7 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     preview?.list.remove();
     preview = undefined;
     song.hidden = drop.hidden = paste.hidden = false;
+    updateRestore();
     currentRow.hidden = !currentName.textContent;
     title.textContent = currentRow.hidden ? 'Add lyrics' : 'Replace lyrics';
     submit.textContent = currentRow.hidden ? 'Use pasted lyrics' : 'Replace with pasted lyrics';
@@ -183,11 +188,24 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     preview = next;
     title.textContent = files.length > 1 ? 'Match lyrics to songs' : 'Review lyrics file';
     song.hidden = files.length > 1;
-    drop.hidden = paste.hidden = currentRow.hidden = true;
+    drop.hidden = browse.hidden = paste.hidden = currentRow.hidden = true;
     cancel.textContent = 'Back';
     status.before(next.list);
   }
-  drop.addEventListener('click', () => void run(async () => review(await pickLyricsFiles())));
+  const chooseFiles = () => void run(async () => review(await pickLyricsFiles()));
+  browse.addEventListener('click', chooseFiles);
+  drop.addEventListener('click', () => {
+    if (document.fullscreenElement) paste.focus();
+    else chooseFiles();
+  });
+  card.addEventListener('paste', event => {
+    const files = Array.from(event.clipboardData?.files ?? []);
+    if (!files.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (preview) return showError('Go back to choose different files.');
+    void run(() => review(files));
+  });
   paste.addEventListener('input', () => {
     submit.disabled = busy || !paste.value.trim();
   });
