@@ -147,15 +147,17 @@ export function fromTTML(source: string, input: unknown): LyricsResult | null {
     const lrcTiming = xml.documentElement.getAttributeNS('http://lrc.red/lyric-ttml-internal', 'timing');
     const lrcProfile = source === 'binilyrics' &&
       (lrcTiming?.toLowerCase() === 'word' || lrcTiming?.toLowerCase() === 'line');
+    // A user's file can come from any TTML tool, so it gets the container timing AMLL's files use.
+    const containerTiming = source === 'amll' || source === 'file' || lrcProfile;
     for (const element of Array.from(xml.getElementsByTagName('*'))) {
       if (element.getAttribute('timeContainer') === 'seq') return null;
-      if (source !== 'amll' && !lrcProfile) {
+      if (!containerTiming) {
         if (element.hasAttribute('dur') && !(appleProfile && element.localName === 'body')) return null;
         if (['body', 'div'].includes(element.localName) &&
             (element.hasAttribute('begin') || element.hasAttribute('end')) && !appleProfile) return null;
       }
     }
-    if ((source === 'amll' || lrcProfile) && !supportsAmllTiming(xml)) return null;
+    if (containerTiming && !supportsAmllTiming(xml)) return null;
     // AMLL's community files are not Apple's, and their romanization is rare enough to skip.
     const romanByKey = source === 'amll' ? new Map<string, Element>() : romanizedLines(xml);
     const lines: Line[] = [];
