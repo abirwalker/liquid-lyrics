@@ -1249,15 +1249,19 @@ try {
   const emphasisScale = await evaluate(`Math.max(1, ...fixture.view.player.currentLyricGroups[2].mainLine.splittedWords
     .flatMap(word => word.subElements).map(el => { const m = getComputedStyle(el).transform; return m === 'none' ? 1 : new DOMMatrix(m).a; }))`);
   assert.ok(emphasisScale < 1.005, `emphasized word is back at normal size on the inactive line (scale ${emphasisScale})`);
-  // A finished emphasis float ends raised, so leaving its line must sink those letters too.
-  await evaluate('fixture.setProgress(10950)');
-  await wait(300);
+  // Hold the fixture clock while Chrome paints. A 900 ms step crosses the line
+  // boundary without triggering the player's >1 s seek path.
+  await evaluate('fixture.setAutoAdvance(false); fixture.setProgress(11200)');
+  const emphasizedLine = 'fixture.view.player.currentLyricGroups[2].mainLine';
+  const letterLift = `Math.max(0, ...${emphasizedLine}.splittedWords.flatMap(word => word.subElements)
+    .map(el => { const m = getComputedStyle(el).transform; return m === 'none' ? 0 : Math.abs(new DOMMatrix(m).f); }))`;
+  await until(`${emphasizedLine}.isEnabled && ${letterLift} > 0.5`);
   await evaluate('fixture.setProgress(12100)');
+  await until(`!${emphasizedLine}.isEnabled && fixture.view.player.currentLyricGroups[3].mainLine.isEnabled`);
+  // Allow the original 600 ms for the letters to sink, starting at deactivation.
   await wait(600);
-  const emphasisLift = await evaluate(`Math.max(0, ...fixture.view.player.currentLyricGroups[2].mainLine.splittedWords
-    .flatMap(word => word.subElements).map(el => { const m = getComputedStyle(el).transform; return m === 'none' ? 0 : Math.abs(new DOMMatrix(m).f); }))`);
+  const emphasisLift = await evaluate(letterLift);
   assert.ok(emphasisLift < 0.5, `emphasized letters sink back on the inactive line (lift ${emphasisLift}px)`);
-  await evaluate('fixture.setAutoAdvance(false)');
 
   await command('Emulation.setDeviceMetricsOverride', { width: 1148, height: 964, deviceScaleFactor: 1, mobile: false });
   await evaluate('fixture.resize(800)');
