@@ -198,7 +198,12 @@ export function fullscreenGlass(
   }));
 
   let renderer: WebGLRenderer | undefined;
+  let transportGl: WebGL2RenderingContext | null = null;
+  let amllGl: WebGLRenderingContext | WebGL2RenderingContext | null = null;
   let failed = false;
+  let transportLost = false;
+  let amllLost = false;
+  let amllNeedsFrame = false;
   let captured = false;
   let active = false;
   let raf = 0;
@@ -294,7 +299,25 @@ export function fullscreenGlass(
     options.onActiveChange?.(next);
   }
 
-  function hide() {
+  const getAmllGl = () => {
+    if (amllGl) return amllGl;
+    if (amllCanvas.dataset.ready !== 'true') return null;
+    amllGl = amllCanvas.getContext('webgl2') ?? amllCanvas.getContext('webgl');
+    return amllGl;
+  };
+
+  const isAmllContextLost = () => amllLost || !!getAmllGl()?.isContextLost();
+
+  function activate() {
+    setActive(true);
+    for (const b of buttons) {
+      if (b.kind !== 'bloom' && container.contains(b.element) && !b.element.hidden) {
+        b.element.dataset.webGlass = 'webgl2';
+      }
+    }
+  }
+
+  function suspend(removeCanvas = false) {
     cancelAnimationFrame(raf);
     raf = 0;
     lastFrame = 0;
@@ -313,28 +336,51 @@ export function fullscreenGlass(
     renderer?.destroy();
     renderer = undefined;
     canvas.style.display = 'none';
-    canvas.remove();
+    if (removeCanvas) canvas.remove();
     setActive(false);
     options.onHide?.();
   }
 
+  function hide() {
+    suspend(true);
+  }
+
   function ensureRenderer(): WebGLRenderer | undefined {
-    if (renderer || failed || reducedTransparency.matches) return renderer;
+    if (renderer || failed || transportLost || amllLost || reducedTransparency.matches) return renderer;
+    const gl = transportGl ?? canvas.getContext('webgl2', {
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: false,
+      depth: false,
+    });
+    if (!gl) {
+      failed = true;
+      hide();
+      logger.warn('[Liquid Lyrics] Fullscreen WebGL2 glass unavailable.');
+      return undefined;
+    }
+    transportGl = gl;
+    if (gl.isContextLost()) {
+      transportLost = true;
+      suspend();
+      return undefined;
+    }
     try {
       renderer = new WebGLRenderer(canvas, true);
-      if (amllCanvas.parentElement === container) amllCanvas.after(canvas);
-      else container.prepend(canvas);
-      setActive(true);
-      for (const b of buttons) {
-        if (b.kind !== 'bloom' && container.contains(b.element) && !b.element.hidden) {
-          b.element.dataset.webGlass = 'webgl2';
-        }
+      if (!canvas.isConnected) {
+        if (amllCanvas.parentElement === container) amllCanvas.after(canvas);
+        else container.prepend(canvas);
       }
       return renderer;
     } catch (error) {
-      failed = true;
-      hide();
-      logger.warn('[Liquid Lyrics] Fullscreen WebGL2 glass unavailable:', error);
+      if (transportLost || gl.isContextLost()) {
+        transportLost = true;
+        suspend();
+      } else {
+        failed = true;
+        hide();
+        logger.warn('[Liquid Lyrics] Fullscreen WebGL2 glass unavailable:', error);
+      }
       return undefined;
     }
   }
@@ -497,9 +543,14 @@ export function fullscreenGlass(
         renderer.render(null, ui.paint, { ppp });
         if (canvas.style.display !== 'block') canvas.style.display = 'block';
       } catch (error) {
-        if (!canvas.getContext('webgl2')?.isContextLost()) failed = true;
-        hide();
-        logger.warn('[Liquid Lyrics] Fullscreen WebGL2 render failed:', error);
+        if (transportLost || transportGl?.isContextLost()) {
+          transportLost = true;
+          suspend();
+        } else {
+          failed = true;
+          hide();
+          logger.warn('[Liquid Lyrics] Fullscreen WebGL2 render failed:', error);
+        }
         return;
       }
     } else if (canvas.style.display !== 'none') {
@@ -510,8 +561,31 @@ export function fullscreenGlass(
     else lastFrame = 0;
   }
 
+  const hasSourcePixels = (width: number, height: number): boolean => {
+    const data = ctx.getImageData(0, 0, width, height).data;
+    const stride = Math.max(4, Math.floor(data.length / 256) * 4);
+    for (let i = 3; i < data.length; i += stride) {
+      if (data[i] > 0) return true;
+    }
+    return false;
+  };
+
   const sample = (force = false) => {
-    if (failed || reducedTransparency.matches || amllCanvas.dataset.ready !== 'true' || !amllCanvas.width || !amllCanvas.height) {
+    if (
+      failed
+      || transportLost
+      || amllLost
+      || reducedTransparency.matches
+      || amllCanvas.dataset.ready !== 'true'
+      || !amllCanvas.width
+      || !amllCanvas.height
+    ) {
+      return;
+    }
+    if (isAmllContextLost()) {
+      amllLost = true;
+      amllNeedsFrame = true;
+      suspend();
       return;
     }
     const now = performance.now();
@@ -522,12 +596,6 @@ export function fullscreenGlass(
       sourceBox = amllCanvas.getBoundingClientRect();
     }
     if (!hostBox.width || !hostBox.height || !sourceBox.width || !sourceBox.height) return;
-    // Initialize WebGL2 before sampling so a failed init latches without blurring/copying on every redraw.
-    const gl = ensureRenderer();
-    if (!gl) return;
-    layoutDirty = false;
-    lastSampleAt = now;
-
     // Quarter-res backdrop uploads ~250KB and scales via GPU blitFramebuffer inside WebGLRenderer.
     const width = Math.max(1, Math.round(hostBox.width * 0.25));
     const height = Math.max(1, Math.round(hostBox.height * 0.25));
@@ -539,6 +607,20 @@ export function fullscreenGlass(
     const dy = (sourceBox.top - hostBox.top) * sy;
     const dw = sourceBox.width * sx;
     const dh = sourceBox.height * sy;
+    if (amllNeedsFrame) {
+      // After AMLL loses its own WebGL context, verify it actually drew a frame before declaring recovery.
+      ctx.globalCompositeOperation = 'copy';
+      ctx.globalAlpha = 1;
+      ctx.filter = 'none';
+      ctx.drawImage(amllCanvas, dx, dy, dw, dh);
+      if (!hasSourcePixels(width, height)) return;
+      amllNeedsFrame = false;
+    }
+    // Initialize WebGL2 before blurring/capturing so a failed init latches without per-redraw work.
+    const gl = ensureRenderer();
+    if (!gl) return;
+    layoutDirty = false;
+    lastSampleAt = now;
     const bgOpacity = Number.parseFloat(getComputedStyle(amllCanvas).opacity);
     const alpha = Number.isFinite(bgOpacity) ? Math.min(Math.max(bgOpacity, 0), 1) : 1;
     if (alpha < 0.995) {
@@ -565,10 +647,20 @@ export function fullscreenGlass(
     try {
       gl.capture(backdrop);
       captured = true;
+      activate();
     } catch (error) {
-      if (!canvas.getContext('webgl2')?.isContextLost()) failed = true;
-      hide();
-      logger.warn('[Liquid Lyrics] Fullscreen backdrop capture failed:', error);
+      if (transportLost || transportGl?.isContextLost()) {
+        transportLost = true;
+        suspend();
+      } else if (isAmllContextLost()) {
+        amllLost = true;
+        amllNeedsFrame = true;
+        suspend();
+      } else {
+        failed = true;
+        hide();
+        logger.warn('[Liquid Lyrics] Fullscreen backdrop capture failed:', error);
+      }
       return;
     }
     scheduleDraw();
@@ -577,20 +669,30 @@ export function fullscreenGlass(
 
   // Refresh the backdrop without unpausing AMLL when playback is paused.
   const refresh = () => {
-    if (failed) return;
+    if (failed || transportLost || amllLost) return;
     layoutDirty = true;
     if (reducedTransparency.matches) {
       hide();
       return;
     }
-    if (amllCanvas.dataset.ready !== 'true') return;
+    if (amllCanvas.dataset.ready !== 'true' || isAmllContextLost()) return;
     if (mesh.paused) {
       try {
         redraw.call(background, mesh.frameTime ?? 0, 0);
         sample(true);
       } catch (error) {
-        dispose();
-        logger.warn('[Liquid Lyrics] Fullscreen glass unavailable:', error);
+        if (transportLost || transportGl?.isContextLost()) {
+          transportLost = true;
+          suspend();
+        } else if (isAmllContextLost()) {
+          amllLost = true;
+          amllNeedsFrame = true;
+          suspend();
+        } else {
+          failed = true;
+          hide();
+          logger.warn('[Liquid Lyrics] Fullscreen glass unavailable:', error);
+        }
       }
       return;
     }
@@ -600,15 +702,38 @@ export function fullscreenGlass(
   };
 
   const ready = new MutationObserver(() => {
-    if (amllCanvas.dataset.ready !== 'true') hide();
-    else refresh();
+    if (amllCanvas.dataset.ready !== 'true') {
+      amllGl = null;
+      if (transportLost) suspend();
+      else hide();
+    } else {
+      refresh();
+    }
   });
   const resize = new ResizeObserver(refresh);
   const layoutResize = new ResizeObserver(() => scheduleDraw());
 
-  const onContextLost = (event: Event) => {
+  const onTransportContextLost = (event: Event) => {
     event.preventDefault();
-    hide();
+    transportLost = true;
+    suspend();
+  };
+
+  const onTransportContextRestored = () => {
+    transportLost = false;
+    if (!amllLost) refresh();
+  };
+
+  const onAmllContextLost = (event: Event) => {
+    event.preventDefault();
+    amllLost = true;
+    amllNeedsFrame = true;
+    suspend();
+  };
+
+  const onAmllContextRestored = () => {
+    amllLost = false;
+    if (!transportLost) refresh();
   };
 
   function dispose() {
@@ -619,8 +744,6 @@ export function fullscreenGlass(
     ready.disconnect();
     resize.disconnect();
     layoutResize.disconnect();
-    amllCanvas.removeEventListener('webglcontextlost', onContextLost);
-    canvas.removeEventListener('webglcontextlost', onContextLost);
     mesh.onRedraw = redraw;
     hide();
   }
@@ -630,17 +753,29 @@ export function fullscreenGlass(
     try {
       sample();
     } catch (error) {
-      dispose();
-      logger.warn('[Liquid Lyrics] Fullscreen glass unavailable:', error);
+      if (transportLost || transportGl?.isContextLost()) {
+        transportLost = true;
+        suspend();
+      } else if (isAmllContextLost()) {
+        amllLost = true;
+        amllNeedsFrame = true;
+        suspend();
+      } else {
+        failed = true;
+        hide();
+        logger.warn('[Liquid Lyrics] Fullscreen glass unavailable:', error);
+      }
     }
     return settled;
   };
 
-  amllCanvas.addEventListener('webglcontextlost', onContextLost);
+  amllCanvas.addEventListener('webglcontextlost', onAmllContextLost, { signal });
+  amllCanvas.addEventListener('webglcontextrestored', onAmllContextRestored, { signal });
   amllCanvas.addEventListener('transitionend', event => {
     if (event.propertyName === 'opacity') refresh();
   }, { signal });
-  canvas.addEventListener('webglcontextlost', onContextLost);
+  canvas.addEventListener('webglcontextlost', onTransportContextLost, { signal });
+  canvas.addEventListener('webglcontextrestored', onTransportContextRestored, { signal });
   reducedMotion.addEventListener('change', () => scheduleDraw(), { signal });
   reducedTransparency.addEventListener('change', refresh, { signal });
   ready.observe(amllCanvas, { attributes: true, attributeFilter: ['data-ready'] });

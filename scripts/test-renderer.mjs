@@ -135,6 +135,96 @@ function sampleFrames(action, measure, durationMs) {
     return samples;
   })()`);
 }
+// Deterministic rAF clock for spring-driven intermediate frame checks on slow (~4-7 fps) CI runners.
+// Restores native rAF/cAF in finally and maps any in-flight synthetic IDs onto one native frame so
+// native cancelAnimationFrame can always cancel them cleanly.
+async function withAnimationClock(run) {
+  await evaluate(`(() => {
+    const origRaf = window.requestAnimationFrame.bind(window);
+    const origCaf = window.cancelAnimationFrame.bind(window);
+    let now = 1;
+    let nextId = 1;
+    const pending = new Map();
+    const baseCaf = id => { pending.delete(id); };
+    window.requestAnimationFrame = cb => {
+      const id = nextId++;
+      pending.set(id, cb);
+      return id;
+    };
+    window.cancelAnimationFrame = baseCaf;
+    window.__llAnimClock = {
+      step(dt = 16) {
+        now += dt;
+        const batch = [...pending.entries()];
+        pending.clear();
+        const cancelled = new Set();
+        const stepCaf = id => { cancelled.add(id); pending.delete(id); };
+        window.cancelAnimationFrame = stepCaf;
+        try {
+          for (const [id, cb] of batch) {
+            if (!cancelled.has(id)) cb(now);
+          }
+        } finally {
+          if (window.cancelAnimationFrame === stepCaf) window.cancelAnimationFrame = baseCaf;
+        }
+      },
+      uninstall() {
+        window.requestAnimationFrame = origRaf;
+        const leftovers = [...pending.entries()];
+        pending.clear();
+        if (!leftovers.length) {
+          window.cancelAnimationFrame = origCaf;
+          return;
+        }
+        const handed = new Map();
+        const restoreCaf = () => {
+          if (!handed.size && window.cancelAnimationFrame === handoffCaf) window.cancelAnimationFrame = origCaf;
+        };
+        const handoffCaf = id => {
+          const real = handed.get(id);
+          if (real !== undefined) {
+            handed.delete(id);
+            origCaf(real);
+            restoreCaf();
+          } else {
+            origCaf(id);
+          }
+        };
+        window.cancelAnimationFrame = handoffCaf;
+        for (const [sid, cb] of leftovers) {
+          const real = origRaf(ts => {
+            handed.delete(sid);
+            restoreCaf();
+            cb(ts);
+          });
+          handed.set(sid, real);
+        }
+      },
+    };
+  })()`);
+  const clock = {
+    step: (measure, count, dt = 16) => evaluate(`(() => {
+      const out = [];
+      for (let i = 0; i < ${count}; i++) {
+        window.__llAnimClock.step(${dt});
+        out.push(${measure});
+      }
+      return out;
+    })()`),
+    stepUntil: (predicate, maxFrames = 60, dt = 16) => evaluate(`(() => {
+      for (let i = 0; i < ${maxFrames}; i++) {
+        window.__llAnimClock.step(${dt});
+        if (${predicate}) return true;
+      }
+      return false;
+    })()`),
+  };
+  try {
+    return await run(clock);
+  } finally {
+    await evaluate(`window.__llAnimClock?.uninstall(); delete window.__llAnimClock;`);
+  }
+}
 const sawFrame = (frames, expected) => frames.some(frame => isDeepStrictEqual(frame, expected));
 // Fixed sleeps assumed a fast machine; on a ~7 fps CI runner AMLL's scroll springs were still
 // moving when they expired. Wait until the lyric rows and credits hold still instead.
@@ -1327,8 +1417,13 @@ try {
   await until(`document.querySelector('.ll-track-menu').hidden`);
   await command('Emulation.setEmulatedMedia',{features:[]});
   // Each frame: the bubble's visible box, from its clip, and whether it still touches the button.
-  const growFrames = await sampleFrames(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click()`,
-    `(()=>{const m=document.querySelector('.ll-track-menu'),b=document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').getBoundingClientRect(),r=m.getBoundingClientRect(),inset=/inset\\((\\S+)px (\\S+)px/.exec(m.style.clipPath);if(!inset)return{done:true};const y=parseFloat(inset[1]),x=parseFloat(inset[2]),v={left:r.left+x,right:r.right-x,top:r.top+y,bottom:r.bottom-y};return{done:false,height:v.bottom-v.top,full:r.height,touches:v.left<=b.right&&v.right>=b.left&&v.top<=b.bottom&&v.bottom>=b.top};})()`, 600);
+  const growFrames = await withAnimationClock(async clock => {
+    await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click()`);
+    return clock.step(
+      `(()=>{const m=document.querySelector('.ll-track-menu'),b=document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').getBoundingClientRect(),r=m.getBoundingClientRect(),inset=/inset\\((\\S+)px (\\S+)px/.exec(m.style.clipPath);if(!inset)return{done:true};const y=parseFloat(inset[1]),x=parseFloat(inset[2]),v={left:r.left+x,right:r.right-x,top:r.top+y,bottom:r.bottom-y};return{done:false,height:v.bottom-v.top,full:r.height,touches:v.left<=b.right&&v.right>=b.left&&v.top<=b.bottom&&v.bottom>=b.top};})()`,
+      32,
+    );
+  });
   const growing = growFrames.filter(f => !f.done && f.height < f.full * .6);
   assert.ok(growing.length >= 3 && growing.every(f => f.touches),
     `the menu grows out of its button, touching it until it is most of the way out: ${JSON.stringify(growFrames.slice(0, 8))}`);
@@ -1580,6 +1675,100 @@ try {
     await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:volumeRest.x,y:volumeRest.y,button:'left',clickCount:1});
     await evaluate(`document.activeElement?.blur(); document.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: null }));`);
     await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000' && !document.querySelector('.ll-volume-active')`);
+    // TransportGlass pauses sampling during transient WebGL context loss (no retry/latch on redraws) and recovers on restore (playing and paused).
+    try {
+      const canLoseTransport = await evaluate(`(() => {
+        const c = document.querySelector('${glassLayer}');
+        const ext = c?.getContext('webgl2')?.getExtension('WEBGL_lose_context');
+        if (!ext) return false;
+        window.__transportLoseExt = ext;
+        window.__transportCanvas = c;
+        window.__origGetContextLoss = HTMLCanvasElement.prototype.getContext;
+        window.__transportRetriesDuringLoss = 0;
+        HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+          if (this === window.__transportCanvas && type === 'webgl2') window.__transportRetriesDuringLoss++;
+          return window.__origGetContextLoss.call(this, type, ...args);
+        };
+        ext.loseContext();
+        return true;
+      })()`);
+      assert.equal(canLoseTransport, true, 'transport glass canvas exposes WEBGL_lose_context in headless Chrome');
+      await until(`!document.querySelector('.ll-fullscreen')?.dataset.webglGlass && document.querySelector('${glassLayer}')?.style.display === 'none'`);
+      for (let i = 1; i <= 4; i++) {
+        await wait(80);
+        await evaluate(`fixture.view.background?.onRedraw?.(performance.now() + ${i * 100}, 16)`);
+      }
+      const duringLoss = await evaluate(`(() => {
+        const exit = document.querySelector('.ll-fullscreen-exit');
+        const r = exit.getBoundingClientRect();
+        document.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+        return {
+          retries: window.__transportRetriesDuringLoss,
+          active: document.querySelector('.ll-fullscreen')?.dataset.webglGlass ?? null,
+          lens: getComputedStyle(exit).backdropFilter,
+        };
+      })()`);
+      await until(`Number(document.querySelector('.ll-fullscreen-exit').style.getPropertyValue('--ll-light')) > .9`);
+      assert.ok(duringLoss.retries === 0 && duringLoss.active === null && duringLoss.lens.includes('url('),
+        `intervening AMLL redraws during transport context loss perform zero retries and keep CSS/SVG fallback active: ${JSON.stringify(duringLoss)}`);
+      await evaluate(`window.__transportLoseExt.restoreContext(); fixture.view.background?.onRedraw?.(performance.now() + 600, 16);`);
+      await until(`document.querySelector('.ll-fullscreen')?.dataset.webglGlass === 'true' && document.querySelector('.ll-fullscreen-exit')?.dataset.webGlass === 'webgl2' && document.querySelector('${glassLayer}')?.style.display === 'block'`);
+      // Paused recovery: restore while AMLL is paused must recover without unpausing AMLL.
+      await evaluate(`fixture.view.background.pause(); window.__transportLoseExt.loseContext();`);
+      await until(`!document.querySelector('.ll-fullscreen')?.dataset.webglGlass && document.querySelector('${glassLayer}')?.style.display === 'none'`);
+      await evaluate(`window.__transportLoseExt.restoreContext();`);
+      await until(`document.querySelector('.ll-fullscreen')?.dataset.webglGlass === 'true' && document.querySelector('.ll-fullscreen-exit')?.dataset.webGlass === 'webgl2' && document.querySelector('${glassLayer}')?.style.display === 'block'`);
+      assert.equal(await evaluate(`!!fixture.view.background.paused`), true, 'paused transport context recovery does not unpause AMLL');
+      await evaluate(`fixture.view.background.resume();`);
+      // Independent AMLL loss tracking + valid-frame verification before recovery.
+      await evaluate(`(() => {
+        const bg = document.querySelector('.ll-fullscreen > canvas.ll-background');
+        bg.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+      })()`);
+      await until(`!document.querySelector('.ll-fullscreen')?.dataset.webglGlass && document.querySelector('${glassLayer}')?.style.display === 'none'`);
+      // Transport loss + restore while AMLL is still lost must remain in fallback until AMLL also recovers.
+      await evaluate(`window.__transportLoseExt.loseContext();`);
+      await wait(60);
+      await evaluate(`window.__transportLoseExt.restoreContext(); fixture.view.background?.onRedraw?.(performance.now() + 900, 16);`);
+      await wait(80);
+      assert.equal(await evaluate(`document.querySelector('.ll-fullscreen')?.dataset.webglGlass ?? null`), null,
+        'transport glass stays suspended while AMLL source context is still lost');
+      // Restoring AMLL with a blank/transparent source frame must not declare recovery until a valid frame is drawn.
+      await evaluate(`(() => {
+        const bg = document.querySelector('.ll-fullscreen > canvas.ll-background');
+        window.__origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+        CanvasRenderingContext2D.prototype.getImageData = function(x, y, w, h) {
+          return new ImageData(w, h);
+        };
+        bg.dispatchEvent(new Event('webglcontextrestored'));
+        fixture.view.background?.onRedraw?.(performance.now() + 1100, 16);
+      })()`);
+      await wait(80);
+      assert.equal(await evaluate(`document.querySelector('.ll-fullscreen')?.dataset.webglGlass ?? null`), null,
+        'AMLL context restore without valid source pixels does not declare transport recovery');
+      await evaluate(`(() => {
+        CanvasRenderingContext2D.prototype.getImageData = window.__origGetImageData;
+        delete window.__origGetImageData;
+        fixture.view.background?.onRedraw?.(performance.now() + 1300, 16);
+      })()`);
+      await until(`document.querySelector('.ll-fullscreen')?.dataset.webglGlass === 'true' && document.querySelector('${glassLayer}')?.style.display === 'block'`);
+    } finally {
+      await evaluate(`(() => {
+        if (window.__origGetContextLoss) {
+          HTMLCanvasElement.prototype.getContext = window.__origGetContextLoss;
+          delete window.__origGetContextLoss;
+        }
+        if (window.__origGetImageData) {
+          CanvasRenderingContext2D.prototype.getImageData = window.__origGetImageData;
+          delete window.__origGetImageData;
+        }
+        delete window.__transportLoseExt;
+        delete window.__transportCanvas;
+        delete window.__transportRetriesDuringLoss;
+        fixture.view.background?.resume?.();
+        document.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: null }));
+      })()`);
+    }
   }
   // A failed fullscreen WebGL2 init must latch before sampling, keep CSS/SVG fallback active, and retry on fresh mount.
   try {
@@ -1765,13 +1954,17 @@ try {
   const knobRest = await evaluate(`(()=>{const t=${debugSwitch};t.scrollIntoView({block:'center'});const b=t.getBoundingClientRect();return{x:b.left+b.width/2,y:b.top+b.height/2,state:${knobState}};})()`);
   assert.ok(knobRest.state.knob > .99 && knobRest.state.lift === 0 && knobRest.state.on === 0 && Math.abs(knobRest.state.x - 12) < 1,
     `an off switch shows a solid knob at its start: ${JSON.stringify(knobRest)}`);
-  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:knobRest.x,y:knobRest.y,button:'left',clickCount:1});
-  await until(`${knobState}.lift > .9`);
-  const knobHeld = await evaluate(knobState);
+  const { knobHeld, knobCrossing } = await withAnimationClock(async clock => {
+    await command('Input.dispatchMouseEvent',{type:'mousePressed',x:knobRest.x,y:knobRest.y,button:'left',clickCount:1});
+    const lifted = await clock.stepUntil(`${knobState}.lift > .9`, 50);
+    assert.equal(lifted, true, 'a held switch reaches lifted state within 50 stepped frames');
+    const held = await evaluate(knobState);
+    await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:knobRest.x,y:knobRest.y,button:'left',clickCount:1});
+    const crossing = await clock.step(knobState, 22);
+    return { knobHeld: held, knobCrossing: crossing };
+  });
   assert.ok(knobHeld.knob < .05 && Math.abs(knobHeld.x - 12) < 1 && knobHeld.lens.includes('url('),
     `a held switch lifts its knob into a clear lens where it is: ${JSON.stringify(knobHeld)}`);
-  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:knobRest.x,y:knobRest.y,button:'left',clickCount:1});
-  const knobCrossing = await sampleFrames('void 0', knobState, 260);
   assert.ok(knobCrossing.some(f => f.x > 16 && f.x < 24 && f.lift > .5 && f.on > .1 && f.on < .9),
     `the knob crosses lifted while the on colour fills in: ${JSON.stringify(knobCrossing.slice(0, 8))}`);
   await until(`(s=>s.lift===0&&s.on===1)(${knobState})`);
@@ -1844,13 +2037,17 @@ try {
   assert.ok(Math.abs(pillRest.center - above.center) < 1 && Math.abs(pillRest.width - above.width) < 1 && pillRest.lens === 0,
     `the pill rests under the chosen position, with no lens: ${JSON.stringify({ pillRest, above })}`);
   const belowPoint = await evaluate(`(()=>{const b=[...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent==='Below');b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2};})()`);
-  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:belowPoint.x,y:belowPoint.y,button:'left',clickCount:1});
-  await until(`${pillState}.lift > .9`);
-  const pillHeld = await evaluate(pillState);
+  const { pillHeld, pillCrossing } = await withAnimationClock(async clock => {
+    await command('Input.dispatchMouseEvent',{type:'mousePressed',x:belowPoint.x,y:belowPoint.y,button:'left',clickCount:1});
+    const lifted = await clock.stepUntil(`${pillState}.lift > .9`, 50);
+    assert.equal(lifted, true, 'a held segmented pill reaches lifted state within 50 stepped frames');
+    const held = await evaluate(pillState);
+    await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:belowPoint.x,y:belowPoint.y,button:'left',clickCount:1});
+    const crossing = await clock.step(pillState, 26);
+    return { pillHeld: held, pillCrossing: crossing };
+  });
   assert.ok(Math.abs(pillHeld.center - above.center) < 1 && pillHeld.lens === 1 && pillHeld.face < .9,
     `a press lifts the pill into a lens where it is: ${JSON.stringify(pillHeld)}`);
-  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:belowPoint.x,y:belowPoint.y,button:'left',clickCount:1});
-  const pillCrossing = await sampleFrames('void 0', pillState, 300);
   const between = (x, a, b) => x > Math.min(a, b) + 4 && x < Math.max(a, b) - 4;
   assert.ok(pillCrossing.some(f => between(f.center, above.center, below.center) && f.lift > .5),
     `the pill crosses to the new position still lifted: ${JSON.stringify(pillCrossing.slice(0, 8))}`);
