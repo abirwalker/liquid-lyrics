@@ -1,4 +1,6 @@
+import { isGlassPopupsOn } from '../storage/experiments';
 import { markUpdateSeen } from '../storage/seen-version';
+import { GlassMorph, type Origin } from './glass-morph';
 import { LiveGlass } from './live-glass';
 import { mountSheet } from './sheet-host';
 
@@ -36,8 +38,9 @@ function closeButton() {
 
 // The returned function removes the sheet without marking it seen, for when this copy shuts down.
 // refreshLyrics adds a block offering to fetch saved lyrics again, and stops the sheet closing by itself.
+// With the glass pop-out on, the sheet grows out of `from`, the control that asked for it.
 export function showUpdateNotice(version: string, changes: readonly string[],
-  refreshLyrics?: () => Promise<void>): () => void {
+  refreshLyrics?: () => Promise<void>, from?: Origin): () => void {
   document.querySelector('.ll-update-backdrop')?.dispatchEvent(new Event('ll-remove'));
   const backdrop = document.createElement('div');
   backdrop.className = 'll-update-backdrop';
@@ -94,6 +97,7 @@ export function showUpdateNotice(version: string, changes: readonly string[],
   backdrop.append(card);
 
   const glass = new LiveGlass([card]);
+  const morph = new GlassMorph(card);
   const onKey = (event: KeyboardEvent) => {
     if (event.key !== 'Escape') return;
     // Spotify would otherwise act on the same Escape, such as leaving a page.
@@ -102,6 +106,7 @@ export function showUpdateNotice(version: string, changes: readonly string[],
   };
   const onVisibility = () => backdrop.classList.toggle('ll-update-paused', document.hidden);
   const remove = () => {
+    morph.dispose();
     glass.dispose();
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('visibilitychange', onVisibility);
@@ -122,7 +127,11 @@ export function showUpdateNotice(version: string, changes: readonly string[],
   document.addEventListener('keydown', onKey, true);
   document.addEventListener('visibilitychange', onVisibility);
   onVisibility();
+  const grows = !!from && isGlassPopupsOn();
+  backdrop.classList.toggle('ll-grows', grows);
+  card.classList.toggle('ll-grows', grows);
   const unmount = mountSheet(backdrop);
+  if (grows) morph.open(from);
   done.focus({ preventScroll: true });
   return remove;
 }

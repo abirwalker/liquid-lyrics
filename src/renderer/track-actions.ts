@@ -1,3 +1,6 @@
+import { isGlassPopupsOn } from '../storage/experiments';
+import { GlassMorph, originOf, type Origin } from './glass-morph';
+import { GlassPress } from './glass-press';
 import { SETTINGS_ICON } from './settings-panel';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -26,9 +29,13 @@ export class TrackActions {
   private pendingHeart: { uri: string | undefined; liked: boolean; until: number } | undefined;
   private copyRequest = 0;
   private events = new AbortController();
+  private readonly press: GlassPress;
+  private readonly morph = new GlassMorph(this.menu);
+  // The menu stays shown while it shrinks back into its button, so `hidden` lags behind this.
+  private menuOpen = false;
   private uri: string | undefined;
   instrumentalToggle: InstrumentalToggle | null = null;
-  openSettings: (() => void) | null = null;
+  openSettings: ((from?: Origin) => void) | null = null;
 
   constructor() {
     this.element.className = 'll-track-actions';
@@ -94,7 +101,7 @@ export class TrackActions {
     this.more.setAttribute('aria-haspopup', 'menu');
     this.more.setAttribute('aria-expanded', 'false');
     this.more.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${icons?.more ?? '<path d="M2 6.5a1.5 1.5 0 10-.001 2.999A1.5 1.5 0 002 6.5zm6 0a1.5 1.5 0 100 3 1.5 1.5 0 000-3zm6 0a1.5 1.5 0 10-.001 2.999A1.5 1.5 0 0014 6.5z"/>'}</svg>`;
-    this.more.addEventListener('click', () => this.menu.hidden ? this.open() : this.close());
+    this.more.addEventListener('click', () => this.menuOpen ? this.close() : this.open());
     this.menu.className = 'll-track-menu';
     this.menu.setAttribute('role', 'menu');
     this.menu.setAttribute('aria-label', 'Track actions');
@@ -105,8 +112,9 @@ export class TrackActions {
     this.feedback.setAttribute('aria-atomic', 'true');
     this.feedback.hidden = true;
     this.element.append(this.like, this.more);
+    this.press = new GlassPress([this.like, this.more]);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (this.menu.hidden) return;
+      if (!this.menuOpen) return;
       if (event.key === 'Escape' || event.key === 'Tab') {
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -129,7 +137,7 @@ export class TrackActions {
     this.element.addEventListener('keydown', onKeyDown);
     this.menu.addEventListener('keydown', onKeyDown);
     document.addEventListener('pointerdown', event => {
-      if (!this.menu.hidden && event.target instanceof Node && !this.element.contains(event.target) && !this.menu.contains(event.target)) this.close(false);
+      if (this.menuOpen && event.target instanceof Node && !this.element.contains(event.target) && !this.menu.contains(event.target)) this.close(false);
     }, { signal: this.events.signal });
     // The menu is placed from the button's position when it opens, so a layout change would strand it.
     addEventListener('resize', () => this.close(false), { signal: this.events.signal });
@@ -176,6 +184,8 @@ export class TrackActions {
 
   dispose() {
     this.events.abort();
+    this.press.dispose();
+    this.morph.dispose();
     clearTimeout(this.feedbackTimer);
     clearTimeout(this.fxTimer);
     this.pendingHeart = undefined;
@@ -200,11 +210,23 @@ export class TrackActions {
     this.feedbackTimer = setTimeout(() => { this.feedback.hidden = true; }, 2500);
   }
 
-  private close(restoreFocus = true) {
-    const wasOpen = !this.menu.hidden;
-    this.menu.hidden = true;
+  // `shrink` is false when the menu hands over to a panel that grows out of it, so it vanishes in place.
+  private close(restoreFocus = true, shrink = true) {
+    const wasOpen = this.menuOpen;
+    this.menuOpen = false;
     this.more.setAttribute('aria-expanded', 'false');
-    if (wasOpen && restoreFocus) this.more.focus();
+    if (!wasOpen) return;
+    if (isGlassPopupsOn() && shrink) {
+      this.menu.inert = true;
+      this.morph.close(originOf(this.more), () => {
+        this.menu.hidden = true;
+        this.menu.inert = false;
+      });
+    } else {
+      this.morph.finish();
+      this.menu.hidden = true;
+    }
+    if (restoreFocus) this.more.focus();
   }
 
   private open() {
@@ -213,7 +235,7 @@ export class TrackActions {
     const uri = item?.uri;
     if (!uri || !/^spotify:track:[A-Za-z0-9]{22}$/.test(uri)) return;
     this.menu.replaceChildren();
-    const action = (label: string, iconSvg: string, run: () => void, isDividerBefore = false, isLiked = false) => {
+    const action = (label: string, iconSvg: string, run: (from: Origin) => void, isDividerBefore = false, isLiked = false, handsOver = false) => {
       if (isDividerBefore) {
         const divider = document.createElement('div');
         divider.className = 'll-track-menu-divider';
@@ -235,7 +257,11 @@ export class TrackActions {
       iconSpan.innerHTML = iconSvg;
 
       button.append(labelSpan, iconSpan);
-      button.addEventListener('click', () => { this.close(); run(); });
+      button.addEventListener('click', () => {
+        const from = originOf(this.menu);
+        this.close(true, !handsOver);
+        run(from);
+      });
       this.menu.append(button);
     };
     const liked = this.resolveLiked(uri, api?.Player.getHeart?.() ?? false);
@@ -268,8 +294,15 @@ export class TrackActions {
     const instrumental = this.instrumentalToggle;
     if (instrumental) action(instrumental.marked ? 'Unmark instrumental' : 'Mark as instrumental',
       spotifyIcon('lyrics', ICON_NOTE), instrumental.toggle);
-    if (this.openSettings) action('Settings', SETTINGS_ICON, this.openSettings, true);
+    const openSettings = this.openSettings;
+    // Settings grows out of the menu it replaces rather than the menu shrinking back into its button.
+    if (openSettings) action('Settings', SETTINGS_ICON, from => openSettings(from), true, false, true);
+    const grows = isGlassPopupsOn();
+    this.menu.classList.toggle('ll-grows', grows);
     this.menu.hidden = false;
+    this.menu.inert = false;
+    this.menuOpen = true;
+    this.morph.unstyle();
     const anchor = this.more.getBoundingClientRect();
     const host = this.menu.offsetParent?.getBoundingClientRect() ?? new DOMRect(0, 0, innerWidth, innerHeight);
     this.menu.style.setProperty('--ll-menu-x', `${anchor.left + anchor.width / 2 - host.left}px`);
@@ -279,6 +312,7 @@ export class TrackActions {
     const shift = Math.max(8 - bounds.left, Math.min(0, innerWidth - 8 - bounds.right));
     this.menu.style.setProperty('--ll-menu-shift', `${shift}px`);
     this.more.setAttribute('aria-expanded', 'true');
+    if (grows) this.morph.open(originOf(this.more));
     this.menu.querySelector('button')?.focus();
   }
 }

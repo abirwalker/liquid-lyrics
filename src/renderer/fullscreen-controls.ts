@@ -1,4 +1,6 @@
 import './fullscreen.css';
+import { GlassPress } from './glass-press';
+import { GlassThumb } from './glass-thumb';
 import { LiveGlass } from './live-glass';
 import { TrackActions } from './track-actions';
 
@@ -59,6 +61,11 @@ function time(ms: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
+// Spotify's setVolume reaches its audio engine and redraws its own volume bar. Called on every
+// pointer move of a high refresh rate display it can make frames late, so a drag sends at most
+// 60 calls a second. It is driven by input events, so nothing runs while the slider is untouched.
+const VOLUME_SEND_MS = 1000 / 60;
+
 export class FullscreenControls {
   readonly trackActions = new TrackActions();
   readonly element = document.createElement('div');
@@ -88,7 +95,23 @@ export class FullscreenControls {
   private volumePointerFocused = false;
   private volumeCommitTimer: ReturnType<typeof setTimeout> | undefined;
   private volumeCollapseTimer: ReturnType<typeof setTimeout> | undefined;
+  private volumeSendTimer: ReturnType<typeof setTimeout> | undefined;
+  private volumeSentAt = -Infinity;
+  private pendingVolume: number | null = null;
   private readonly glass: LiveGlass;
+  private readonly press: GlassPress;
+  // rust-glass's slider thumb at 0.58 of its size, so the lifted lens fits the expanded volume capsule.
+  private readonly volumeThumb = new GlassThumb(this.volumeRange, { rest: { width: 14, height: 8 }, lifted: { width: 30, height: 20 }, knob: true });
+  // The seek bar has no knob; the lens grows out of the end of the played part while it is held.
+  private readonly seekThumb = new GlassThumb(this.seek, { rest: { width: 10, height: 6 }, lifted: { width: 32, height: 20 }, knob: false });
+  private readonly releaseSeekThumb = (event: PointerEvent) => {
+    if (!event.isPrimary) return;
+    this.seekThumb.hold(false);
+    this.listenToSeekPointer(false);
+  };
+  private readonly moveSeekThumb = (event: PointerEvent) => {
+    if (event.isPrimary) this.seekThumb.pointer(event.clientX);
+  };
 
   constructor(exit: () => void) {
     this.element.className = 'll-fullscreen-controls';
@@ -144,9 +167,16 @@ export class FullscreenControls {
     this.seek.addEventListener('input', () => {
       this.dragging = true;
       this.elapsed.textContent = time(Number(this.seek.value));
+      if (Number(this.seek.max) > 0) this.seekThumb.setValue(Number(this.seek.value) / Number(this.seek.max));
     });
     this.seek.addEventListener('pointerdown', event => {
-      if (event.isPrimary) this.seekHeld = true;
+      if (event.isPrimary) {
+        this.seekHeld = true;
+        this.seekThumb.hold(true);
+        this.seekThumb.pointer(event.clientX);
+        // On the window, since a drag can end anywhere once it leaves the bar.
+        this.listenToSeekPointer(true);
+      }
       this.seekPointerFocused = document.activeElement !== this.seek;
     });
     this.seek.addEventListener('pointerup', () => { this.seekHeld = false; });
@@ -164,7 +194,7 @@ export class FullscreenControls {
     });
     this.seek.addEventListener('blur', () => { this.dragging = false; });
 
-    timeline.append(this.seek, this.elapsed, this.remaining);
+    timeline.append(this.seek, this.seekThumb.element, this.elapsed, this.remaining);
     this.element.append(timeline, transport, this.trackActions.element, this.trackActions.menu);
 
     this.volume.className = 'll-fullscreen-volume ll-fullscreen-top-right-capsule';
@@ -174,6 +204,7 @@ export class FullscreenControls {
     this.muteBtn.setAttribute('aria-label', 'Mute');
     this.muteBtn.innerHTML = `<span class="ll-mute-audible">${makeIcon('speakerLow')}</span><span class="ll-mute-silent">${makeIcon('speakerMute')}</span>`;
     this.muteBtn.addEventListener('click', () => {
+      this.flushVolume();
       const player = globalThis.Spicetify?.Player;
       const volume = player?.getVolume?.();
       if (typeof volume !== 'number' || !Number.isFinite(volume)) return;
@@ -195,7 +226,8 @@ export class FullscreenControls {
     this.volumeRange.addEventListener('input', () => {
       const val = Number(this.volumeRange.value);
       this.volumeRange.style.setProperty('--ll-volume', `${val * 100}%`);
-      globalThis.Spicetify?.Player.setVolume?.(val);
+      this.volumeThumb.setValue(val);
+      this.sendVolume(val);
     });
     this.volumeRange.addEventListener('pointerdown', event => {
       if (event.button !== 0 || !event.isPrimary) return;
@@ -208,6 +240,8 @@ export class FullscreenControls {
       this.volumePointerReleased = false;
       this.volumePointerCommitted = false;
       this.volume.classList.add('ll-volume-active');
+      this.volumeThumb.hold(true);
+      this.volumeThumb.pointer(event.clientX);
       this.volumePointerFocused = document.activeElement !== this.volumeRange;
       this.volumeRange.focus({ preventScroll: true });
       this.volumeRange.setPointerCapture(event.pointerId);
@@ -220,12 +254,16 @@ export class FullscreenControls {
     this.volumeRange.addEventListener('pointermove', event => {
       if (event.pointerId !== this.volumePointerId) return;
       this.volumePointerX = event.clientX;
-      if (this.volumePointerCommitted) this.commitVolumePointer();
+      if (this.volumePointerCommitted) {
+        this.commitVolumePointer();
+        this.volumeThumb.pointer(event.clientX);
+      }
     });
     const releaseVolumePointer = (event: PointerEvent) => {
       if (event.pointerId !== this.volumePointerId) return;
       this.volumePointerX = event.clientX;
       this.volumePointerReleased = true;
+      this.volumeThumb.hold(false);
       if (this.volumePointerCommitted) {
         this.commitVolumePointer();
         this.finishVolumePointer();
@@ -235,8 +273,11 @@ export class FullscreenControls {
     this.volumeRange.addEventListener('pointercancel', event => {
       if (event.pointerId !== this.volumePointerId) return;
       // A cancelled gesture (e.g. scroll takeover) must not change volume:
-      // drop the pending commit and collapse without applying anything.
+      // drop the pending commit and collapse without applying anything. What the drag already showed
+      // is sent, as it would have been without the rate limit.
       clearTimeout(this.volumeCommitTimer);
+      this.flushVolume();
+      this.volumeThumb.hold(false);
       const pointerId = this.volumePointerId;
       this.volumePointerId = null;
       if (pointerId !== null && this.volumeRange.hasPointerCapture(pointerId)) {
@@ -250,26 +291,46 @@ export class FullscreenControls {
       this.volumePointerCommitted = false;
       this.volume.classList.remove('ll-volume-active');
     });
-    this.volume.append(this.muteBtn, this.volumeRange, speakerMax);
+    this.volume.append(this.muteBtn, this.volumeRange, this.volumeThumb.element, speakerMax);
     this.volume.hidden = !player?.setVolume || !player?.getVolume;
+    this.press = new GlassPress([this.exitButton, ...transport.querySelectorAll('button')]);
     this.glass = new LiveGlass([
       this.exitButton,
       this.volume,
       ...transport.querySelectorAll('button'),
       ...this.trackActions.element.querySelectorAll<HTMLButtonElement>(':scope > button'),
       this.trackActions.menu,
+      this.volumeThumb.element,
+      this.seekThumb.element,
     ]);
+  }
+
+  private listenToSeekPointer(on: boolean) {
+    if (on) {
+      window.addEventListener('pointermove', this.moveSeekThumb);
+      window.addEventListener('pointerup', this.releaseSeekThumb);
+      window.addEventListener('pointercancel', this.releaseSeekThumb);
+    } else {
+      window.removeEventListener('pointermove', this.moveSeekThumb);
+      window.removeEventListener('pointerup', this.releaseSeekThumb);
+      window.removeEventListener('pointercancel', this.releaseSeekThumb);
+    }
   }
 
   dispose() {
     clearTimeout(this.volumeCommitTimer);
     clearTimeout(this.volumeCollapseTimer);
+    this.flushVolume();
     const pointerId = this.volumePointerId;
     this.volumePointerId = null;
     if (pointerId !== null && this.volumeRange.hasPointerCapture(pointerId)) {
       this.volumeRange.releasePointerCapture(pointerId);
     }
     this.volume.classList.remove('ll-volume-active');
+    this.listenToSeekPointer(false);
+    this.volumeThumb.dispose();
+    this.seekThumb.dispose();
+    this.press.dispose();
     this.glass.dispose();
     this.trackActions.dispose();
   }
@@ -280,9 +341,30 @@ export class FullscreenControls {
     const value = Math.max(0, Math.min(1, (this.volumePointerX - bounds.left) / bounds.width));
     this.volumeRange.value = String(value);
     this.volumeRange.dispatchEvent(new Event('input', { bubbles: true }));
+    // The input snaps to 1% steps of a pixel or two. A lens chasing those steps would hop and pulse
+    // on a slow drag, so it follows the pointer itself.
+    this.volumeThumb.setValue(value);
+  }
+
+  private sendVolume(value: number) {
+    this.pendingVolume = value;
+    const wait = VOLUME_SEND_MS - (performance.now() - this.volumeSentAt);
+    if (wait <= 0) this.flushVolume();
+    else this.volumeSendTimer ??= setTimeout(() => this.flushVolume(), wait);
+  }
+
+  private flushVolume() {
+    clearTimeout(this.volumeSendTimer);
+    this.volumeSendTimer = undefined;
+    const value = this.pendingVolume;
+    if (value === null) return;
+    this.pendingVolume = null;
+    this.volumeSentAt = performance.now();
+    globalThis.Spicetify?.Player.setVolume?.(value);
   }
 
   private finishVolumePointer() {
+    this.flushVolume();
     const pointerId = this.volumePointerId;
     this.volumePointerId = null;
     if (pointerId !== null && this.volumeRange.hasPointerCapture(pointerId)) {
@@ -307,6 +389,7 @@ export class FullscreenControls {
       if (document.activeElement !== this.volumeRange) {
         this.volumeRange.value = String(volume);
         this.volumeRange.style.setProperty('--ll-volume', `${volume * 100}%`);
+        this.volumeThumb.setValue(volume);
       }
       const muted = volume <= 0;
       if (muted !== this.muted) {
@@ -334,7 +417,9 @@ export class FullscreenControls {
       this.elapsed.textContent = time(Number(this.seek.value));
     }
     this.remaining.textContent = `−${time(Math.max(0, Number(this.seek.max) - Number(this.seek.value)))}`;
-    this.seek.style.setProperty('--ll-progress', `${Number(this.seek.max) > 0 ? Number(this.seek.value) / Number(this.seek.max) * 100 : 0}%`);
+    const played = Number(this.seek.max) > 0 ? Number(this.seek.value) / Number(this.seek.max) : 0;
+    this.seek.style.setProperty('--ll-progress', `${played * 100}%`);
+    this.seekThumb.setValue(played);
     this.seek.setAttribute('aria-valuetext', `${this.elapsed.textContent} of ${time(Number(this.seek.max))}`);
     const playing = player?.isPlaying() ?? false;
     if (playing !== this.playing) {

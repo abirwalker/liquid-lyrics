@@ -1228,7 +1228,12 @@ try {
   assert.ok(sawFrame(asyncUnlikeFrames,{pressed:'false',breaking:true,splits:2,particles:6}),`async toggleHeart plays unheart split fx immediately on unlike: ${JSON.stringify(asyncUnlikeFrames.at(-1))}`);
   await wait(460);
   await evaluate(`Spicetify.Player.toggleHeart = window.__syncToggle; delete window.__syncToggle;`);
-  await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click()`);
+  const menuGap = `(()=>{const m=document.querySelector('.ll-track-menu').getBoundingClientRect(),b=document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').getBoundingClientRect();return Math.hypot(m.left+m.width/2-b.left-b.width/2,m.top+m.height/2-b.top-b.height/2);})()`;
+  const menuSettled = `(()=>{const m=document.querySelector('.ll-track-menu');return !m.classList.contains('ll-morphing')&&m.style.clipPath===''&&m.style.translate==='';})()`;
+  const menuForming = await evaluate(`(()=>{localStorage.setItem('liquid-lyrics:glass-popups','on');document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();const m=document.querySelector('.ll-track-menu');return{morphing:m.classList.contains('ll-morphing'),opacity:Number(m.style.opacity),gap:${menuGap}};})()`);
+  assert.ok(menuForming.morphing && menuForming.opacity === 1 && menuForming.gap < 2, `the menu starts as solid glass on its button: ${JSON.stringify(menuForming)}`);
+  await until(menuSettled);
+  assert.ok(await evaluate(menuSettled), 'the grown menu settles exactly in its place');
   assert.equal(await evaluate(`document.activeElement.textContent`),'Save to Liked Songs','menu focuses first action');
   const menuRow=await evaluate(`(()=>{const e=document.activeElement,s=getComputedStyle(e);return{height:e.getBoundingClientRect().height,padding:parseFloat(s.paddingLeft),align:s.textAlign};})()`);
   assert.ok(menuRow.height>=40&&menuRow.padding>=12,'track menu keeps readable row padding outside transport button styles');
@@ -1260,11 +1265,51 @@ try {
   assert.equal(await evaluate(`document.activeElement.textContent`), 'Remove from Liked Songs', 'liked menu item reflects state');
   assert.equal(await evaluate(`document.activeElement.classList.contains('ll-menu-liked')`), true, 'liked menu item reflects saved state');
   assert.equal(await evaluate(`getComputedStyle(document.activeElement).textShadow`),'none','liked menu has no glow');
+  const lensScale = selector => evaluate(`(() => {
+    const id = /url\\("?#([^")]+)/.exec(document.querySelector('${selector}').style.getPropertyValue('--ll-lens'))?.[1];
+    return Number(document.getElementById(id)?.querySelector('feDisplacementMap')?.getAttribute('scale'));
+  })()`);
+  const [menuBend, buttonBend] = [await lensScale('.ll-track-menu'), await lensScale('.ll-track-actions > button')];
+  assert.ok(menuBend > 50 && buttonBend > 10 && buttonBend < menuBend,
+    `menus bend like rust-glass's thick glass and buttons like its regular glass: menu ${menuBend}, button ${buttonBend}`);
   await wait(180);
   await writeFile(resolve(out,'track-actions-menu-liked.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
   await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   await command('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
-  assert.equal(await evaluate(`!!document.querySelector('.ll-fullscreen') && document.querySelector('.ll-track-menu').hidden`),true,'Escape closes menu without exiting full screen');
+  const menuClosing = await evaluate(`(()=>{const m=document.querySelector('.ll-track-menu'),more=document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]');return{hidden:m.hidden,inert:m.inert,morphing:m.classList.contains('ll-morphing'),opacity:Number(m.style.opacity),expanded:more.getAttribute('aria-expanded')};})()`);
+  assert.ok(!menuClosing.hidden && menuClosing.inert && menuClosing.morphing && menuClosing.opacity === 1 && menuClosing.expanded === 'false',
+    `a closed menu shrinks back into its button without taking input: ${JSON.stringify(menuClosing)}`);
+  await until(`document.querySelector('.ll-track-menu').hidden`);
+  assert.equal(await evaluate(`!!document.querySelector('.ll-fullscreen') && document.querySelector('.ll-track-menu').hidden && !document.querySelector('.ll-track-menu').classList.contains('ll-morphing')`),true,'Escape closes menu without exiting full screen');
+  await command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  const reducedMenu = await evaluate(`(()=>{document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();const m=document.querySelector('.ll-track-menu');return{opacity:Number(m.style.opacity),translate:m.style.translate,clip:m.style.clipPath};})()`);
+  assert.ok(reducedMenu.opacity < .1 && /^-?0(\.00)?px( -?0(\.00)?px)?$/.test(reducedMenu.translate) && /^inset\(0(\.00)?px/.test(reducedMenu.clip),
+    `system motion preference keeps the menu fading in, in place: ${JSON.stringify(reducedMenu)}`);
+  await until(menuSettled);
+  await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click()`);
+  await until(`document.querySelector('.ll-track-menu').hidden`);
+  await command('Emulation.setEmulatedMedia',{features:[]});
+  // Each frame: the bubble's visible box, from its clip, and whether it still touches the button.
+  const growFrames = await sampleFrames(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click()`,
+    `(()=>{const m=document.querySelector('.ll-track-menu'),b=document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').getBoundingClientRect(),r=m.getBoundingClientRect(),inset=/inset\\((\\S+)px (\\S+)px/.exec(m.style.clipPath);if(!inset)return{done:true};const y=parseFloat(inset[1]),x=parseFloat(inset[2]),v={left:r.left+x,right:r.right-x,top:r.top+y,bottom:r.bottom-y};return{done:false,height:v.bottom-v.top,full:r.height,touches:v.left<=b.right&&v.right>=b.left&&v.top<=b.bottom&&v.bottom>=b.top};})()`, 600);
+  const growing = growFrames.filter(f => !f.done && f.height < f.full * .6);
+  assert.ok(growing.length >= 3 && growing.every(f => f.touches),
+    `the menu grows out of its button, touching it until it is most of the way out: ${JSON.stringify(growFrames.slice(0, 8))}`);
+  await until(menuSettled);
+  const menuBox = await evaluate(`document.querySelector('.ll-track-menu').getBoundingClientRect().toJSON()`);
+  const handOver = await evaluate(`(()=>{[...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent==='Settings').click();const m=document.querySelector('.ll-track-menu'),s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect(),inset=/inset\\((\\S+)px (\\S+)px/.exec(s.style.clipPath);return{menuHidden:m.hidden,menuMorphing:m.classList.contains('ll-morphing'),sheetMorphing:s.classList.contains('ll-morphing'),x:r.left+r.width/2,y:r.top+r.height/2,width:r.width-2*parseFloat(inset[2]),height:r.height-2*parseFloat(inset[1])};})()`);
+  assert.ok(handOver.menuHidden && !handOver.menuMorphing && handOver.sheetMorphing, `choosing Settings hands the menu over instead of shrinking it into its button: ${JSON.stringify(handOver)}`);
+  assert.ok(Math.hypot(handOver.x - (menuBox.x + menuBox.width / 2), handOver.y - (menuBox.y + menuBox.height / 2)) < 2 &&
+    Math.abs(handOver.width - menuBox.width) < 2 && Math.abs(handOver.height - menuBox.height) < 2,
+    `settings grow out of the menu they replace: ${JSON.stringify({ handOver, menuBox })}`);
+  await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
+  await evaluate('fixture.closeSettings()');
+  await until(`document.querySelector('.ll-settings-backdrop')===null`);
+  const plainMenu = await evaluate(`(()=>{localStorage.removeItem('liquid-lyrics:glass-popups');document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();const m=document.querySelector('.ll-track-menu');return{morphing:m.classList.contains('ll-morphing'),animation:getComputedStyle(m).animationName};})()`);
+  assert.ok(!plainMenu.morphing && plainMenu.animation === 'll-track-menu-open', `with the experiment off, the menu opens as before: ${JSON.stringify(plainMenu)}`);
+  await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await command('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  assert.equal(await evaluate(`document.querySelector('.ll-track-menu').hidden`), true, 'with the experiment off, the menu closes at once');
   await evaluate(`window.savedClipboard=Object.getOwnPropertyDescriptor(navigator,'clipboard');window.savedNotification=Spicetify.showNotification;
     window.copyNotifications=[];window.copiedLinks=[];
     Spicetify.showNotification=(...args)=>copyNotifications.push(args);
@@ -1320,10 +1365,83 @@ try {
   await until(`document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height > ${volumeRest.height * 2}`);
   assert.ok(await evaluate(`document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height`)>volumeRest.height*2,'pressed volume track expands');
   assert.ok(await evaluate(`document.querySelector('.ll-fullscreen-volume').getBoundingClientRect().height`)>volumeRest.capsuleHeight,'pressed volume capsule expands');
+  const thumbState = parent => evaluate(`(()=>{const t=document.querySelector('${parent} .ll-glass-thumb'),b=t.getBoundingClientRect();return{lift:Number(t.style.getPropertyValue('--ll-thumb-lift')),knob:Number(t.style.getPropertyValue('--ll-knob')),opacity:Number(getComputedStyle(t).opacity),x:b.x+b.width/2,lens:getComputedStyle(t).backdropFilter};})()`);
+  const thumbLifted = (parent, x) => `(()=>{const t=document.querySelector('${parent} .ll-glass-thumb'),b=t.getBoundingClientRect();return Number(t.style.getPropertyValue('--ll-thumb-lift'))>.95&&Math.abs(b.x+b.width/2-${x})<1;})()`;
+  await until(thumbLifted('.ll-fullscreen-volume', volumeRest.x));
+  const volumeLens = await thumbState('.ll-fullscreen-volume');
+  assert.ok(volumeLens.lift > .95 && volumeLens.knob < .05 && volumeLens.lens.includes('url('),
+    `held volume knob lifts into a clear lens: ${JSON.stringify(volumeLens)}`);
+  assert.ok(Math.abs(volumeLens.x - volumeRest.x) < 1, 'the volume lens sits on the end of the fill under the pointer');
   await writeFile(resolve(out,'volume-active.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
   await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:volumeRest.x,y:volumeRest.y,button:'left',clickCount:1});
   await until(`Math.abs(document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height - ${volumeRest.height}) < .5`);
   assert.ok(Math.abs(await evaluate(`document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height`)-volumeRest.height)<.5,'pointer release restores compact volume');
+  await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000'`);
+  const volumeKnob = await thumbState('.ll-fullscreen-volume');
+  assert.ok(volumeKnob.lift === 0 && volumeKnob.knob === 1, 'released volume lens sinks back into a solid knob');
+  const volumeDrag = await evaluate(`(()=>{const r=document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect();return{left:r.x,width:r.width,y:r.y+r.height/2,changes:volumeChanges.length};})()`);
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:volumeDrag.left+volumeDrag.width*.3,y:volumeDrag.y,button:'left',clickCount:1});
+  await until(`Math.abs(fixtureVolume - .3) < .02`);
+  const dragStart = await evaluate('[volumeChanges.length, performance.now()]');
+  for (let step = 1; step <= 12; step++) {
+    await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:volumeDrag.left+volumeDrag.width*(.3+step*.035),y:volumeDrag.y,button:'left',buttons:1});
+  }
+  const dragSent = await evaluate(`[volumeChanges.length - ${dragStart[0]}, performance.now() - ${dragStart[1]}]`);
+  assert.ok(dragSent[0] <= Math.ceil(dragSent[1] * 60 / 1000) + 1, `a volume drag sends Spotify at most 60 calls a second: ${dragSent[0]} calls in ${dragSent[1].toFixed(0)} ms`);
+  // Halfway between two 1% steps, where a lens chasing the input's value would sit half a step off.
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:volumeDrag.left+volumeDrag.width*.505,y:volumeDrag.y,button:'left',buttons:1});
+  const volumeFill = `parseFloat(document.querySelector('.ll-fullscreen-volume input').style.getPropertyValue('--ll-fill'))`;
+  await until(`Math.abs(${volumeFill} - 50.5) < .1`);
+  assert.ok(Math.abs(await evaluate(volumeFill) - 50.5) < .1, 'a dragged volume lens follows the pointer, not the 1% steps');
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:volumeDrag.left+volumeDrag.width*.505,y:volumeDrag.y,button:'left',clickCount:1});
+  assert.ok(Math.abs(await evaluate('fixtureVolume') - .505) < .01, 'releasing a volume drag sends where it ended at once');
+  await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000'`);
+  await evaluate(`Spicetify.Player.setVolume(.25);volumeChanges.splice(${volumeDrag.changes});document.activeElement.blur();`);
+  await until(`document.querySelector('.ll-fullscreen-volume input').value === '0.25'`);
+  const seekBox = await evaluate(`document.querySelector('.ll-fullscreen-timeline input').getBoundingClientRect().toJSON()`);
+  const seekBefore = await evaluate(`({progress:Spicetify.Player.getProgress(),seeks:fixture.seeks.length})`);
+  const seekAt = { x: seekBox.x + seekBox.width * .6, y: seekBox.y + seekBox.height / 2 };
+  assert.equal((await thumbState('.ll-fullscreen-timeline')).opacity, 0, 'the seek bar shows no knob at rest');
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',...seekAt,button:'left',clickCount:1});
+  await until(thumbLifted('.ll-fullscreen-timeline', seekAt.x));
+  const seekLens = await thumbState('.ll-fullscreen-timeline');
+  assert.ok(seekLens.lift > .95 && seekLens.opacity === 1 && Math.abs(seekLens.x - seekAt.x) < 1,
+    `holding the seek bar raises a lens under the pointer: ${JSON.stringify(seekLens)}`);
+  assert.ok(Math.abs(parseFloat(await evaluate(`document.querySelector('.ll-fullscreen-timeline input').style.getPropertyValue('--ll-fill')`)) - 60) < .5,
+    'the played part ends under the seek lens');
+  await writeFile(resolve(out,'seek-lens.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',...seekAt,button:'left',clickCount:1});
+  await until(`getComputedStyle(document.querySelector('.ll-fullscreen-timeline .ll-glass-thumb')).opacity === '0'`);
+  assert.equal((await thumbState('.ll-fullscreen-timeline')).opacity, 0, 'the seek lens sinks away on release');
+  await until(`document.querySelector('.ll-fullscreen-timeline input').style.getPropertyValue('--ll-fill') === ''`);
+  assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-timeline input').style.getPropertyValue('--ll-fill')`), '',
+    'with the lens gone, the played part follows playback again');
+  await evaluate(`Spicetify.Player.seek(${seekBefore.progress});fixture.seeks.splice(${seekBefore.seeks});document.activeElement.blur();`);
+  const pressState = `(()=>{const b=document.querySelector('.ll-fullscreen-next'),s=b.style.scale.split(' ').map(Number),t=b.style.translate.split(' ').map(parseFloat),i=b.querySelector('svg').getBoundingClientRect();return{press:Number(b.style.getPropertyValue('--ll-press')),sx:s[0]||1,sy:s[1]??s[0]??1,tx:t[0]||0,ty:t[1]||0,pressing:b.classList.contains('ll-pressing'),lens:getComputedStyle(b).backdropFilter,icon:i.width/i.height};})()`;
+  const pressRest = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-next').getBoundingClientRect(),i=document.querySelector('.ll-fullscreen-next svg').getBoundingClientRect();const e=document.querySelector('.ll-fullscreen-next'),k=parseFloat(getComputedStyle(e).getPropertyValue('--ll-fullscreen-scale'))||1;return{x:b.x+b.width/2,y:b.y+b.height/2,width:b.width,w:e.offsetWidth,h:e.offsetHeight,limit:Math.min(Math.max(e.offsetHeight*.42,8*k),18*k),icon:i.width/i.height,calls:transportCalls.length};})()`);
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:pressRest.x,y:pressRest.y,button:'left',clickCount:1});
+  await until(`${pressState}.press > .95`);
+  const pressHeld = await evaluate(pressState);
+  assert.ok(pressHeld.pressing && pressHeld.sx > 1.05 && Math.abs((pressHeld.sx - 1) * pressRest.w - (pressHeld.sy - 1) * pressRest.h) < .2 && pressHeld.lens.includes('url('),
+    `a held button swells by the same amount each way, as glass: ${JSON.stringify(pressHeld)}`);
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:pressRest.x+pressRest.width*2,y:pressRest.y,button:'left',buttons:1});
+  await wait(400);
+  const pressPulled = await evaluate(pressState);
+  assert.ok(pressPulled.tx > 2 && Math.abs(pressPulled.ty) < .5 && pressPulled.sx > pressPulled.sy && pressPulled.lens.includes('url('),
+    `dragging off a held button pulls its glass along: ${JSON.stringify(pressPulled)}`);
+  assert.ok(pressPulled.tx < pressRest.limit / 2, `the pull gives like rubber, under half its ${pressRest.limit}px limit`);
+  assert.ok(Math.abs(pressPulled.icon - pressRest.icon) < .02, 'the icon keeps its shape while the glass stretches');
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:pressRest.x+pressRest.width*2,y:pressRest.y,button:'left',clickCount:1});
+  await until(`document.querySelector('.ll-fullscreen-next').style.scale === ''`);
+  assert.ok(await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-next');return !b.classList.contains('ll-pressing')&&b.style.translate===''&&b.style.getPropertyValue('--ll-press')==='';})()`),
+    'a released button settles back to exactly its size');
+  assert.equal(await evaluate('transportCalls.length'), pressRest.calls, 'releasing off the button does not press it');
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:pressRest.x,y:pressRest.y,button:'left',clickCount:1});
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:pressRest.x,y:pressRest.y,button:'left',clickCount:1});
+  assert.deepEqual(await evaluate(`transportCalls.slice(${pressRest.calls})`), ['next'], 'a quick press still clicks the button');
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
+  await until(`document.querySelector('.ll-fullscreen-next').style.scale === ''`);
+  await evaluate(`transportCalls.splice(${pressRest.calls});document.activeElement.blur();`);
   await evaluate(`document.querySelector('.ll-fullscreen-mute-btn').focus()`);
   await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
   await command('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
@@ -1333,7 +1451,6 @@ try {
   await command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
   assert.ok(await evaluate(`parseFloat(getComputedStyle(document.querySelector('.ll-fullscreen-volume')).transitionDuration)>0`),'system motion preference preserves volume animation');
   assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-mute-silent')).transitionDuration`),'0.16s','system motion preference preserves mute animation');
-  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-track-menu')).animationName`),'ll-track-menu-open','system motion preference preserves menu animation');
   await command('Emulation.setEmulatedMedia',{features:[]});
   await evaluate(`document.activeElement.blur()`);
   await wait(220); await until(`document.querySelector('.ll-fullscreen-timeline').getBoundingClientRect().top >= document.querySelector('.ll-track-cover').getBoundingClientRect().bottom`);
@@ -1383,13 +1500,59 @@ try {
   await wait(400); await until(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`);
   assert.equal(await evaluate(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`),true,'real browser fullscreen enters on user activation');
   // Full screen draws only the full-screen element, so a sheet outside it would stay hidden.
-  await evaluate('fixture.openSettings()');
+  const settingsForming = await evaluate(`(()=>{localStorage.setItem('liquid-lyrics:glass-popups','on');const c=document.querySelector('.ll-fullscreen-exit');c.focus();fixture.openSettings();const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect(),b=c.getBoundingClientRect();return{morphing:s.classList.contains('ll-morphing'),gap:Math.hypot(r.left+r.width/2-b.left-b.width/2,r.top+r.height/2-b.top-b.height/2),sheet:[r.left,r.top,r.width,r.height].map(Math.round),control:[b.left,b.top,b.width,b.height].map(Math.round)};})()`);
+  assert.ok(settingsForming.morphing && settingsForming.gap < 2, `settings grow out of the control that opened them: ${JSON.stringify(settingsForming)}`);
+  await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
   assert.equal(await evaluate("document.fullscreenElement.contains(document.querySelector('.ll-settings-backdrop'))"),true,'settings open on top of full screen');
   await evaluate('document.exitFullscreen()');
   await wait(200); await until(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`),true,'browser exit restores main view');
   assert.equal(await evaluate("document.querySelector('.ll-settings-backdrop')?.parentElement===document.body"),true,'open settings move out when full screen ends');
   await evaluate('fixture.closeSettings()');
+  const settingsClosing = await evaluate(`(()=>{const b=document.querySelector('.ll-settings-backdrop');return{shown:!!b,closing:b?.classList.contains('ll-settings-closing'),inert:b?.querySelector('.ll-settings').inert};})()`);
+  assert.ok(settingsClosing.shown && settingsClosing.closing && settingsClosing.inert, `closed settings shrink away without taking input: ${JSON.stringify(settingsClosing)}`);
+  await until(`document.querySelector('.ll-settings-backdrop')===null`);
+  assert.equal(await evaluate(`document.querySelector('.ll-settings-backdrop')`), null, 'closed settings are removed once they have shrunk away');
+  const popupSwitch = `[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Glass pop-out menus').querySelector('.ll-settings-switch')`;
+  await evaluate(`localStorage.removeItem('liquid-lyrics:glass-popups');fixture.openSettings()`);
+  assert.equal(await evaluate(`document.querySelector('.ll-settings').classList.contains('ll-morphing')`), false, 'with the experiment off, settings open as before');
+  assert.equal(await evaluate(`${popupSwitch}.getAttribute('aria-checked')`), 'false', 'the glass pop-out experiment is off by default');
+  // The switch's knob is the slider's lens: a press lifts it clear in place, and the change carries it across.
+  const knobState = `(()=>{const t=${popupSwitch},k=t.querySelector('.ll-glass-thumb'),r=k.getBoundingClientRect(),b=t.getBoundingClientRect();return{lift:Number(k.style.getPropertyValue('--ll-thumb-lift')),knob:Number(k.style.getPropertyValue('--ll-knob')),on:Number(t.style.getPropertyValue('--ll-switch-on')),x:r.left+r.width/2-b.left,lens:getComputedStyle(k).backdropFilter};})()`;
+  const knobRest = await evaluate(`(()=>{const t=${popupSwitch};t.scrollIntoView({block:'center'});const b=t.getBoundingClientRect();return{x:b.left+b.width/2,y:b.top+b.height/2,state:${knobState}};})()`);
+  assert.ok(knobRest.state.knob > .99 && knobRest.state.lift === 0 && knobRest.state.on === 0 && Math.abs(knobRest.state.x - 12) < 1,
+    `an off switch shows a solid knob at its start: ${JSON.stringify(knobRest)}`);
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:knobRest.x,y:knobRest.y,button:'left',clickCount:1});
+  await until(`${knobState}.lift > .9`);
+  const knobHeld = await evaluate(knobState);
+  assert.ok(knobHeld.knob < .05 && Math.abs(knobHeld.x - 12) < 1 && knobHeld.lens.includes('url('),
+    `a held switch lifts its knob into a clear lens where it is: ${JSON.stringify(knobHeld)}`);
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:knobRest.x,y:knobRest.y,button:'left',clickCount:1});
+  const knobCrossing = await sampleFrames('void 0', knobState, 260);
+  assert.ok(knobCrossing.some(f => f.x > 16 && f.x < 24 && f.lift > .5 && f.on > .1 && f.on < .9),
+    `the knob crosses lifted while the on colour fills in: ${JSON.stringify(knobCrossing.slice(0, 8))}`);
+  await until(`(s=>s.lift===0&&s.on===1)(${knobState})`);
+  const knobOn = await evaluate(knobState);
+  assert.ok(knobOn.knob > .99 && Math.abs(knobOn.x - 28) < 1, `and settles as a solid knob at the end: ${JSON.stringify(knobOn)}`);
+  assert.equal(await evaluate(`localStorage.getItem('liquid-lyrics:glass-popups')`), 'on', 'the experiment switch turns the glass pop-out on');
+  const clearSwitch = `[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Clear glass menus').querySelector('.ll-settings-switch')`;
+  const sheetGlass = `getComputedStyle(document.querySelector('.ll-settings')).backdropFilter`;
+  assert.ok(await evaluate(`${clearSwitch}.getAttribute('aria-checked')==='false' && ${sheetGlass}.includes('brightness(0.9)')`), 'menus keep the grey glass by default');
+  await evaluate(`${clearSwitch}.click()`);
+  assert.ok(await evaluate(`document.documentElement.classList.contains('ll-clear-glass') && ${sheetGlass}.includes('brightness(0.38)')`), 'the clear glass switch takes effect at once, separately from the pop-out');
+  await evaluate(`${clearSwitch}.click()`);
+  assert.ok(await evaluate(`!document.documentElement.classList.contains('ll-clear-glass') && ${sheetGlass}.includes('brightness(0.9)')`), 'and turns back to grey glass');
+  await evaluate(`localStorage.removeItem('liquid-lyrics:clear-glass')`);
+  const showButton = `[...document.querySelectorAll('.ll-settings-action')].find(b=>b.textContent==='Show')`;
+  const notesForming = await evaluate(`(()=>{const b=${showButton}.getBoundingClientRect();${showButton}.click();{const n=document.querySelector('.ll-update-notice'),r=n.getBoundingClientRect(),inset=/inset\\((\\S+)px (\\S+)px/.exec(n.style.clipPath);return{settings:!!document.querySelector('.ll-settings-backdrop'),morphing:n.classList.contains('ll-morphing'),gap:Math.hypot(r.left+r.width/2-b.left-b.width/2,r.top+r.height/2-b.top-b.height/2),width:inset?r.width-2*parseFloat(inset[2]):r.width,button:b.width};}})()`);
+  assert.ok(!notesForming.settings && notesForming.morphing && notesForming.gap < 2 && Math.abs(notesForming.width - notesForming.button) < 2,
+    `the update notes grow out of the Show button, and Settings hands over to them: ${JSON.stringify(notesForming)}`);
+  await until(`!document.querySelector('.ll-update-notice').classList.contains('ll-morphing')`);
+  await evaluate('fixture.closeNotes()');
+  await evaluate('fixture.openSettings()');
+  await evaluate(`${popupSwitch}.click();fixture.closeSettings()`);
+  assert.equal(await evaluate(`localStorage.getItem('liquid-lyrics:glass-popups')===null||localStorage.getItem('liquid-lyrics:glass-popups')==='off'`), true, 'and off again');
+  assert.equal(await evaluate(`document.querySelector('.ll-settings-backdrop')`), null, 'with the experiment off, settings close at once');
   // Toggling romanization settings must leave non-romanized songs untouched, while still updating romanized ones.
   await evaluate(`(() => {
     localStorage.removeItem('liquid-lyrics:romanization');
@@ -1431,6 +1594,34 @@ try {
   await evaluate(`[...document.querySelectorAll('.ll-settings-segmented button')].find(button => button.textContent === 'Above').click()`);
   assert.equal(await evaluate("fixture.view.player.currentLyricGroups[0]?.mainLine.getLine().words[0]?.ruby?.[0]?.word"),
     'kimi', 'changing romanization position rebuilds romanized lyrics');
+  // The chosen position is a white pill that slides between the labels as the slider's lens.
+  const pillState = `(()=>{const g=document.querySelector('.ll-glass-segmented'),f=g.querySelector('.ll-segmented-face'),l=g.querySelector('.ll-glass-thumb'),m=/inset\\(([-\\d.]+)px ([-\\d.]+)px ([-\\d.]+)px ([-\\d.]+)px/.exec(f.style.clipPath),w=g.offsetWidth,left=+m[4],right=w-+m[2];return{center:(left+right)/2,width:right-left,lift:Number(l.style.getPropertyValue('--ll-thumb-lift')),lens:Number(l.style.opacity),face:Number(f.style.getPropertyValue('--ll-face'))};})()`;
+  const cellOf = label => `(b=>({center:b.offsetLeft+b.offsetWidth/2,width:b.offsetWidth}))([...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent===${JSON.stringify(label)}))`;
+  const [above, below] = [await evaluate(cellOf('Above')), await evaluate(cellOf('Below'))];
+  // The position just changed to Above, so the pill may still be on its way there.
+  const restingAt = cell => `(s=>s.lift===0&&Math.abs(s.center-${cell.center})<.05&&Math.abs(s.width-${cell.width})<.05)(${pillState})`;
+  await until(restingAt(above));
+  const pillRest = await evaluate(pillState);
+  assert.ok(Math.abs(pillRest.center - above.center) < 1 && Math.abs(pillRest.width - above.width) < 1 && pillRest.lens === 0,
+    `the pill rests under the chosen position, with no lens: ${JSON.stringify({ pillRest, above })}`);
+  const belowPoint = await evaluate(`(()=>{const b=[...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent==='Below');b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:belowPoint.x,y:belowPoint.y,button:'left',clickCount:1});
+  await until(`${pillState}.lift > .9`);
+  const pillHeld = await evaluate(pillState);
+  assert.ok(Math.abs(pillHeld.center - above.center) < 1 && pillHeld.lens === 1 && pillHeld.face < .9,
+    `a press lifts the pill into a lens where it is: ${JSON.stringify(pillHeld)}`);
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:belowPoint.x,y:belowPoint.y,button:'left',clickCount:1});
+  const pillCrossing = await sampleFrames('void 0', pillState, 300);
+  const between = (x, a, b) => x > Math.min(a, b) + 4 && x < Math.max(a, b) - 4;
+  assert.ok(pillCrossing.some(f => between(f.center, above.center, below.center) && f.lift > .5),
+    `the pill crosses to the new position still lifted: ${JSON.stringify(pillCrossing.slice(0, 8))}`);
+  await until(restingAt(below));
+  const pillSettled = await evaluate(pillState);
+  assert.ok(Math.abs(pillSettled.center - below.center) < 1 && Math.abs(pillSettled.width - below.width) < 1 && pillSettled.lens === 0 &&
+    await evaluate(`[...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent==='Below').getAttribute('aria-pressed')`) === 'true',
+    `and settles under it at its width: ${JSON.stringify({ pillSettled, below })}`);
+  await evaluate(`[...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent==='Above').click()`);
+  await until(restingAt(above));
   await evaluate(`[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Show romanization').querySelector('.ll-settings-switch').click()`);
   assert.equal(await evaluate("fixture.view.player.currentLyricGroups[0]?.mainLine.getLine().words[0]?.ruby"),
     undefined, 'turning romanization off removes it from romanized lyrics');

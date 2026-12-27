@@ -7,6 +7,7 @@ import { isAutoRomanizeOn, romanizationDisplay, type RomanizationDisplay } from 
 import { getSongwriters, isRecord } from '../types/types';
 import { TrackPanel } from './track-panel';
 import { FullscreenControls } from './fullscreen-controls';
+import type { Origin } from './glass-morph';
 import type { InstrumentalToggle } from './track-actions';
 import { getNoLyricsMessage, resetNoLyricsMessage } from '../storage/no-lyrics';
 import { logger } from '../utils/logger';
@@ -479,7 +480,7 @@ export interface LyricsViewCallbacks {
   onClose: () => void;
   onVisibilityChange: (visible: boolean) => void;
   /** Without it, the full-screen menu has no Settings item. */
-  onOpenSettings?: () => void;
+  onOpenSettings?: (from?: Origin) => void;
 }
 
 export class LyricsView {
