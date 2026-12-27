@@ -250,7 +250,7 @@ export class ThumbGlass {
     const ty = (trackBox.top - originY) * ppp;
     const tw = trackBox.width * ppp;
     const th = trackBox.height * ppp;
-    const fillRatio = Math.min(Math.max(state.pos / Math.max(trackBox.width, 1), 0), 1);
+    const fillRatio = state.fill;
 
     ctx.save();
     ctx.beginPath();

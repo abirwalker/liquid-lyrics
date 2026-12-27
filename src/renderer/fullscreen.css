@@ -20,10 +20,8 @@
 
 /* LiveGlass (live-glass.ts) sets --ll-lens, --ll-light-angle, --ll-light, --ll-px and --ll-py on each
    surface, so the material is declared per element rather than inherited from the overlay.
-   Blur and bend follow rust-glass's materials: controls are its REGULAR glass, menus and sheets
-   (below) its THICK. --ll-bevel is refraction, depth, outer refraction and outer depth in px.
-   The light blur leaves the backdrop readable through the glass, so the lens edge has something
-   to bend; the lens runs after the blur so the bend stays crisp instead of being smeared by it. */
+   Classic v1.5.0 values are the base; the Liquid Glass experiment (:where(.ll-liquid-glass))
+   switches to @abirwalker/web-glass Material presets and rust-glass rim lighting. */
 .ll-fullscreen-exit,
 .ll-fullscreen-top-right-capsule,
 .ll-fullscreen-transport button,
@@ -31,26 +29,34 @@
 .ll-track-menu,
 .ll-update-notice,
 .ll-settings {
+  --ll-glass-filter: saturate(140%) blur(calc(20px * var(--ll-fullscreen-scale, 1))) brightness(1.05) var(--ll-lens, );
+  --ll-glass-bg: radial-gradient(circle at var(--ll-px, 50%) var(--ll-py, 0%), rgb(255 255 255 / calc(var(--ll-glow) * 7% + var(--ll-touch) * 14%)), transparent 65%),
+                 linear-gradient(180deg, rgb(255 255 255 / 25%), rgb(255 255 255 / 11%));
+  --ll-shadow-x: calc(-1 * sin(var(--ll-light-angle, 0deg)));
+  --ll-shadow-y: cos(var(--ll-light-angle, 0deg));
+  --ll-shadow-lift: calc(1 + var(--ll-touch) * 0.6);
+  --ll-glass-shadow:
+    calc(var(--ll-shadow-x) * 0.5px * var(--ll-fullscreen-scale, 1)) calc(var(--ll-shadow-y) * 1px * var(--ll-fullscreen-scale, 1)) calc(2px * var(--ll-fullscreen-scale, 1)) rgb(0 0 0 / 14%),
+    calc(var(--ll-shadow-x) * 3px * var(--ll-fullscreen-scale, 1) * var(--ll-shadow-lift)) calc(var(--ll-shadow-y) * 5px * var(--ll-fullscreen-scale, 1) * var(--ll-shadow-lift)) calc(14px * var(--ll-fullscreen-scale, 1) * var(--ll-shadow-lift)) rgb(0 0 0 / 12%),
+    0 calc(10px * var(--ll-fullscreen-scale, 1)) calc(32px * var(--ll-fullscreen-scale, 1)) calc(-6px * var(--ll-fullscreen-scale, 1)) rgb(0 0 0 / 14%),
+    inset 0 calc(-1px * var(--ll-fullscreen-scale, 1)) calc(2px * var(--ll-fullscreen-scale, 1)) rgb(0 0 0 / 10%);
+}
+:where(.ll-liquid-glass) .ll-fullscreen-exit,
+:where(.ll-liquid-glass) .ll-fullscreen-top-right-capsule,
+:where(.ll-liquid-glass) .ll-fullscreen-transport button,
+:where(.ll-liquid-glass) .ll-track-actions > button,
+:where(.ll-liquid-glass) .ll-track-menu,
+:where(.ll-liquid-glass) .ll-update-notice,
+:where(.ll-liquid-glass) .ll-settings {
   /* Menus and sheets keep their size in full screen, so they reset this to 1 (live-glass.ts reads it too). */
   --ll-glass-scale: var(--ll-fullscreen-scale, 1);
   --ll-u: calc(1px * var(--ll-glass-scale));
-  --ll-bevel: 17 13 3 4;
-  /* How deep the light focused through the body reaches in from the far edge (rust-glass: about
-     half the shape, at most 34px), and how bright it gets. */
+  --ll-glass-material: regular;
   --ll-glass-body: calc(12px * var(--ll-glass-scale));
   --ll-glass-glow: 10%;
   --ll-glass-filter: saturate(155%) blur(calc(6px * var(--ll-fullscreen-scale, 1))) brightness(1.04) var(--ll-lens, );
   --ll-glass-bg: radial-gradient(circle at var(--ll-px, 50%) var(--ll-py, 0%), rgb(255 255 255 / calc(var(--ll-glow) * 9% + var(--ll-touch) * 16% + var(--ll-press-glow, 0) * 24%)), transparent 65%),
                  linear-gradient(180deg, rgb(255 255 255 / 15%), rgb(255 255 255 / 6%));
-  /* Shadow falls away from the pointer light (straight down when the pointer is elsewhere).
-     Three layers: a tight contact shadow, a soft key shadow that lengthens as the glass swells
-     on press, and a wide ambient one. Glass passes light, so all three stay faint.
-     The inset layers are rust-glass's light (glass.wgsl), which reads as glass even over a plain
-     backdrop where the lens has nothing to bend: a specular rim on the sides facing toward and
-     away from the light, the light focused through the body glowing inside the far edge, and a
-     faint rim all round where the light falls across the edge. */
-  --ll-shadow-x: calc(-1 * sin(var(--ll-light-angle, 0deg)));
-  --ll-shadow-y: cos(var(--ll-light-angle, 0deg));
   --ll-shadow-lift: calc(1 + var(--ll-touch) * 0.6 + var(--ll-press, 0) * 0.35);
   --ll-glass-shadow:
     calc(var(--ll-shadow-x) * 0.5 * var(--ll-u)) calc(var(--ll-shadow-y) * var(--ll-u)) calc(2 * var(--ll-u)) rgb(0 0 0 / 14%),
@@ -78,10 +84,15 @@
   background:
     radial-gradient(
       calc(84px * var(--ll-fullscreen-scale, 1)) circle at var(--ll-px, 50%) var(--ll-py, 0%),
-      rgb(255 255 255 / calc(var(--ll-light, 0) * 40% + var(--ll-press-glow, 0) * 35%)) 0%,
-      rgb(255 255 255 / calc(var(--ll-light, 0) * 14% + var(--ll-press-glow, 0) * 12%)) 45%,
+      rgb(255 255 255 / calc(var(--ll-light, 0) * 40%)) 0%,
+      rgb(255 255 255 / calc(var(--ll-light, 0) * 14%)) 45%,
       transparent 100%
-    );
+    ),
+    linear-gradient(135deg,
+      rgb(255 255 255 / 30%) 0%,
+      rgb(255 255 255 / 8%) 42%,
+      rgb(255 255 255 / 6%) 58%,
+      rgb(255 255 255 / 20%) 100%);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -90,6 +101,18 @@
   mix-blend-mode: plus-lighter;
   transition: opacity 180ms ease;
 }
+:where(.ll-liquid-glass) .ll-fullscreen-exit::after,
+:where(.ll-liquid-glass) .ll-fullscreen-top-right-capsule::after,
+:where(.ll-liquid-glass) .ll-fullscreen-transport button::after,
+:where(.ll-liquid-glass) .ll-track-actions > button::after {
+  background:
+    radial-gradient(
+      calc(84px * var(--ll-fullscreen-scale, 1)) circle at var(--ll-px, 50%) var(--ll-py, 0%),
+      rgb(255 255 255 / calc(var(--ll-light, 0) * 40% + var(--ll-press-glow, 0) * 35%)) 0%,
+      rgb(255 255 255 / calc(var(--ll-light, 0) * 14% + var(--ll-press-glow, 0) * 12%)) 45%,
+      transparent 100%
+    );
+}
 .ll-fullscreen-transport button::after,
 .ll-track-actions > button::after { opacity: 0; }
 .ll-fullscreen-transport button:is(:hover, :active)::after,
@@ -97,37 +120,38 @@
 .ll-fullscreen-controls .ll-fullscreen-secondary[aria-pressed="true"]::after { opacity: 1; }
 .ll-fullscreen .ll-layout { inset-block: 0; z-index: 2; }
 .ll-fullscreen .ll-track-panel { position: relative; animation: none; }
-.ll-fullscreen .ll-track-cover {
+:where(.ll-liquid-glass) .ll-fullscreen .ll-track-cover {
   border-radius: calc(10px * var(--ll-fullscreen-scale, 1));
   box-shadow:
     0 calc(18px * var(--ll-fullscreen-scale, 1)) calc(46px * var(--ll-fullscreen-scale, 1)) rgb(0 0 0 / 34%),
     0 calc(4px * var(--ll-fullscreen-scale, 1)) calc(12px * var(--ll-fullscreen-scale, 1)) rgb(0 0 0 / 18%);
 }
-/* The like and more buttons (58px wide) sit beside the title and artist lines with an 8px gap. */
+/* The like and more buttons sit beside the title and artist lines with an 8px gap. */
 .ll-fullscreen .ll-track-title,
-.ll-fullscreen .ll-track-artist { padding-inline-end: calc(66px * var(--ll-fullscreen-scale, 1)); }
+.ll-fullscreen .ll-track-artist { padding-inline-end: calc(60px * var(--ll-fullscreen-scale, 1)); }
 .ll-track-actions {
   position: absolute;
   right: 0;
   top: calc(var(--ll-cover-size) + max(12px, 4.4cqw));
   display: flex;
-  gap: calc(6px * var(--ll-fullscreen-scale, 1));
+  gap: calc(4px * var(--ll-fullscreen-scale, 1));
   z-index: 3;
 }
 .ll-track-actions > button {
   position: relative;
   display: grid;
   place-items: center;
-  width: calc(26px * var(--ll-fullscreen-scale, 1));
-  height: calc(26px * var(--ll-fullscreen-scale, 1));
+  width: calc(24px * var(--ll-fullscreen-scale, 1));
+  height: calc(24px * var(--ll-fullscreen-scale, 1));
   border: 0;
   border-radius: 50%;
   padding: 0;
-  color: rgb(255 255 255 / 86%);
+  color: rgb(255 255 255 / 80%);
   background: transparent;
   cursor: pointer;
   transition: --ll-glow 220ms ease, --ll-touch 420ms ease, transform 520ms var(--ll-glass-spring), color 120ms ease, box-shadow 240ms ease;
 }
+:where(.ll-liquid-glass) .ll-track-actions > button { color: rgb(255 255 255 / 86%); }
 .ll-track-actions > button::before {
   content: '';
   position: absolute;
@@ -254,11 +278,17 @@
   padding: 6px;
   border: 0;
   border-radius: 14px;
-  /* Menus carry text, so their glass is darker and more frosted than the controls'. Chrome's backdrop
-     blur fades toward the box edges and lets the unblurred art show through faintly; on a box this
-     short that is most of it, so the tint stays dense enough to hide hard edges such as the cover's. */
+  /* Classic v1.5.0 menus use a darker frosted grey tint so artwork edges stay quiet behind text. */
+  --ll-glass-filter: saturate(140%) blur(28px) brightness(0.9) var(--ll-lens, );
+  background: linear-gradient(180deg, rgb(255 255 255 / 9%), rgb(255 255 255 / 3%)), rgb(24 24 28 / 72%);
+  backdrop-filter: var(--ll-glass-filter);
+  -webkit-backdrop-filter: var(--ll-glass-filter);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%), var(--ll-glass-shadow), 0 16px 36px rgb(0 0 0 / 28%);
+  animation: ll-track-menu-open 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+:where(.ll-liquid-glass) .ll-track-menu {
   --ll-glass-scale: 1;
-  --ll-bevel: 34 26 4 5;
+  --ll-glass-material: thick;
   --ll-glass-body: 34px;
   --ll-glass-glow: 14%;
   /* The light stays at the top rather than following the pointer: a moving highlight around text reads as noise. */
@@ -266,28 +296,15 @@
   --ll-shadow-y: 1;
   --ll-glass-filter: saturate(195%) blur(22px) brightness(0.9) var(--ll-lens, );
   background: linear-gradient(180deg, rgb(255 255 255 / 16%) 0%, rgb(255 255 255 / 5%) 42%, rgb(255 255 255 / 2%) 100%), rgb(18 18 24 / 36%);
-  backdrop-filter: var(--ll-glass-filter);
-  -webkit-backdrop-filter: var(--ll-glass-filter);
   box-shadow: inset 0 1px 0.5px rgb(255 255 255 / 34%), inset 0 -1px 0.5px rgb(255 255 255 / 12%), inset 0 0 0 1px rgb(255 255 255 / 14%), var(--ll-glass-shadow), 0 20px 44px rgb(0 0 0 / 34%);
-  animation: ll-track-menu-open 180ms cubic-bezier(0.2, 0, 0, 1);
 }
-/* With the experimental glass pop-out on, glass-morph.ts grows the menu and the settings sheet out of
-   the control that opened them instead. Their content is laid out at full size and comes into focus
-   as the glass forms. */
+/* With the Liquid Glass experiment on, glass-morph.ts grows the menu and sheets out of the
+   control that opened them instead. */
 .ll-track-menu.ll-grows,
 .ll-update-notice.ll-grows,
 .ll-settings.ll-grows { animation: none; }
 /* Only the dimming fades in: fading the whole backdrop would switch off the growing sheet's glass. */
 .ll-update-backdrop.ll-grows { animation: ll-update-dim 200ms ease-out; }
-/* The experimental clear glass, like rust-glass's dark thick glass: it squeezes what is behind into
-   9% to 44% brightness and deepens its colour instead of laying a grey tint over it, so the art keeps
-   its colours and nothing behind gets bright enough to wash out white text. */
-@media (prefers-reduced-transparency: no-preference) {
-  .ll-clear-glass :is(.ll-track-menu, .ll-update-notice, .ll-settings) {
-    --ll-glass-filter: blur(12px) saturate(180%) brightness(0.38) var(--ll-lens, );
-    background: linear-gradient(180deg, rgb(255 255 255 / 18%) 0%, rgb(255 255 255 / 7%) 45%, rgb(255 255 255 / 10%) 100%);
-  }
-}
 .ll-morphing > * {
   translate: var(--ll-morph-x, 0px) var(--ll-morph-y, 0px);
   opacity: var(--ll-morph-show, 1);
@@ -319,18 +336,34 @@
   color: #fff;
   font-size: 13px;
   line-height: 1.45;
+  --ll-glass-filter: saturate(140%) blur(28px) brightness(0.9) var(--ll-lens, );
+  background: linear-gradient(180deg, rgb(255 255 255 / 9%), rgb(255 255 255 / 3%)), rgb(24 24 28 / 72%);
+  backdrop-filter: var(--ll-glass-filter);
+  -webkit-backdrop-filter: var(--ll-glass-filter);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%), var(--ll-glass-shadow), 0 16px 36px rgb(0 0 0 / 28%);
+  animation: ll-update-open 260ms cubic-bezier(0.2, 0, 0, 1);
+}
+:where(.ll-liquid-glass) .ll-update-notice,
+:where(.ll-liquid-glass) .ll-settings {
   --ll-glass-scale: 1;
-  --ll-bevel: 34 26 4 5;
+  --ll-glass-material: thick;
   --ll-glass-body: 34px;
   --ll-glass-glow: 14%;
   --ll-shadow-x: 0;
   --ll-shadow-y: 1;
   --ll-glass-filter: saturate(195%) blur(22px) brightness(0.9) var(--ll-lens, );
   background: linear-gradient(180deg, rgb(255 255 255 / 16%) 0%, rgb(255 255 255 / 5%) 42%, rgb(255 255 255 / 2%) 100%), rgb(18 18 24 / 36%);
-  backdrop-filter: var(--ll-glass-filter);
-  -webkit-backdrop-filter: var(--ll-glass-filter);
   box-shadow: inset 0 1px 0.5px rgb(255 255 255 / 34%), inset 0 -1px 0.5px rgb(255 255 255 / 12%), inset 0 0 0 1px rgb(255 255 255 / 14%), var(--ll-glass-shadow), 0 20px 44px rgb(0 0 0 / 34%);
-  animation: ll-update-open 260ms cubic-bezier(0.2, 0, 0, 1);
+}
+/* Liquid Glass clear menus: deepens the colours behind instead of laying a grey tint over them,
+   while keeping the backdrop dark enough for crisp white text. */
+@media (prefers-reduced-transparency: no-preference) {
+  :where(.ll-liquid-glass) .ll-track-menu,
+  :where(.ll-liquid-glass) .ll-update-notice,
+  :where(.ll-liquid-glass) .ll-settings {
+    --ll-glass-filter: blur(12px) saturate(180%) brightness(0.38) var(--ll-lens, );
+    background: linear-gradient(180deg, rgb(255 255 255 / 18%) 0%, rgb(255 255 255 / 7%) 45%, rgb(255 255 255 / 10%) 100%);
+  }
 }
 .ll-update-notice h2 {
   margin: 0;
@@ -379,14 +412,20 @@
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: linear-gradient(180deg, rgb(255 255 255 / 16%), rgb(255 255 255 / 8%));
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 26%), inset 0 0 0 1px rgb(255 255 255 / 12%);
+  background: rgb(255 255 255 / 10%);
   color: #fff;
   cursor: pointer;
   transition: background 160ms ease, box-shadow 160ms ease;
 }
 .ll-update-close:hover,
-.ll-settings-close:hover { background: linear-gradient(180deg, rgb(255 255 255 / 24%), rgb(255 255 255 / 14%)); }
+.ll-settings-close:hover { background: rgb(255 255 255 / 20%); }
+:where(.ll-liquid-glass) .ll-update-close,
+:where(.ll-liquid-glass) .ll-settings-close {
+  background: linear-gradient(180deg, rgb(255 255 255 / 16%), rgb(255 255 255 / 8%));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 26%), inset 0 0 0 1px rgb(255 255 255 / 12%);
+}
+:where(.ll-liquid-glass) .ll-update-close:hover,
+:where(.ll-liquid-glass) .ll-settings-close:hover { background: linear-gradient(180deg, rgb(255 255 255 / 24%), rgb(255 255 255 / 14%)); }
 .ll-update-close svg,
 .ll-settings-close svg {
   display: block;
@@ -434,8 +473,7 @@
   padding: 6px 16px;
   border: 0;
   border-radius: 999px;
-  background: linear-gradient(180deg, rgb(255 255 255 / 18%), rgb(255 255 255 / 10%));
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 24%), inset 0 0 0 1px rgb(255 255 255 / 12%);
+  background: rgb(255 255 255 / 16%);
   color: #fff;
   font: inherit;
   font-weight: 700;
@@ -443,7 +481,14 @@
   transition: background 160ms ease;
 }
 .ll-update-done:hover,
-.ll-settings-action:hover:not(:disabled) { background: linear-gradient(180deg, rgb(255 255 255 / 26%), rgb(255 255 255 / 16%)); }
+.ll-settings-action:hover:not(:disabled) { background: rgb(255 255 255 / 24%); }
+:where(.ll-liquid-glass) .ll-update-done,
+:where(.ll-liquid-glass) .ll-settings-action {
+  background: linear-gradient(180deg, rgb(255 255 255 / 18%), rgb(255 255 255 / 10%));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 24%), inset 0 0 0 1px rgb(255 255 255 / 12%);
+}
+:where(.ll-liquid-glass) .ll-update-done:hover,
+:where(.ll-liquid-glass) .ll-settings-action:hover:not(:disabled) { background: linear-gradient(180deg, rgb(255 255 255 / 26%), rgb(255 255 255 / 16%)); }
 .ll-update-notice :is(a, button):focus-visible,
 .ll-settings :is(a, button):focus-visible {
   outline: 2px solid #fff;
@@ -468,11 +513,12 @@
   content: '';
   position: absolute;
   inset: 0;
-  background: rgb(0 0 0 / 26%);
+  background: rgb(0 0 0 / 40%);
   backdrop-filter: blur(var(--ll-settings-backdrop-blur, 4px));
   -webkit-backdrop-filter: blur(var(--ll-settings-backdrop-blur, 4px));
   animation: ll-settings-backdrop-in 220ms ease-out;
 }
+:where(.ll-liquid-glass) .ll-settings-backdrop::before { background: rgb(0 0 0 / 26%); }
 /* While the sheet shrinks back into its control, the dimming and blur shrink away with it. */
 .ll-settings-backdrop.ll-settings-closing { pointer-events: none; }
 .ll-settings-backdrop.ll-settings-closing::before { animation: ll-settings-backdrop-out 240ms ease-in forwards; }
@@ -487,24 +533,26 @@
   min-height: 0;
   overflow-y: auto;
   padding: 0 26px 12px;
+}
+:where(.ll-liquid-glass) .ll-settings-body {
   scrollbar-width: thin;
   scrollbar-color: rgb(255 255 255 / 24%) transparent;
 }
-.ll-settings-body::-webkit-scrollbar,
-.ll-update-notice ul::-webkit-scrollbar {
+:where(.ll-liquid-glass) .ll-settings-body::-webkit-scrollbar,
+:where(.ll-liquid-glass) .ll-update-notice ul::-webkit-scrollbar {
   width: 6px;
 }
-.ll-settings-body::-webkit-scrollbar-track,
-.ll-update-notice ul::-webkit-scrollbar-track {
+:where(.ll-liquid-glass) .ll-settings-body::-webkit-scrollbar-track,
+:where(.ll-liquid-glass) .ll-update-notice ul::-webkit-scrollbar-track {
   background: transparent;
 }
-.ll-settings-body::-webkit-scrollbar-thumb,
-.ll-update-notice ul::-webkit-scrollbar-thumb {
+:where(.ll-liquid-glass) .ll-settings-body::-webkit-scrollbar-thumb,
+:where(.ll-liquid-glass) .ll-update-notice ul::-webkit-scrollbar-thumb {
   border-radius: 999px;
   background: rgb(255 255 255 / 22%);
 }
-.ll-settings-body::-webkit-scrollbar-thumb:hover,
-.ll-update-notice ul::-webkit-scrollbar-thumb:hover {
+:where(.ll-liquid-glass) .ll-settings-body::-webkit-scrollbar-thumb:hover,
+:where(.ll-liquid-glass) .ll-update-notice ul::-webkit-scrollbar-thumb:hover {
   background: rgb(255 255 255 / 36%);
 }
 .ll-settings h3 {
@@ -624,8 +672,8 @@
 }
 .ll-glass-switch::after { display: none; }
 .ll-glass-switch .ll-glass-thumb {
-  /* LENS's bevel at this knob's size, 0.78 of rust-glass's. */
-  --ll-bevel: 15.6 7.3 4.7 1.25;
+  /* @abirwalker/web-glass Material.LENS scaled to this knob's size (0.78). */
+  --ll-glass-material: lens 0.78;
 }
 .ll-glass-switch .ll-glass-thumb::after {
   content: '';
@@ -651,6 +699,9 @@
   flex: none;
   padding: 3px;
   border-radius: 999px;
+  background: rgb(255 255 255 / 10%);
+}
+:where(.ll-liquid-glass) .ll-settings-segmented {
   background: linear-gradient(180deg, rgb(255 255 255 / 12%), rgb(255 255 255 / 6%));
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), inset 0 0 0 1px rgb(255 255 255 / 10%);
 }
@@ -688,8 +739,8 @@
   scale: var(--ll-face-grow, 1);
 }
 .ll-glass-segmented .ll-glass-thumb {
-  /* LENS's bevel with segmented.rs's calmer bend: 0.72 of its refraction and 0.55 of its depth. */
-  --ll-bevel: 14.4 5.2 6 1.6;
+  /* @abirwalker/web-glass Material.LENS with segmented's calmer bend (0.72 refraction, 0.55 depth). */
+  --ll-glass-material: segmented;
   opacity: 0;
 }
 /* React Aria keeps the last native row lit while the injected row is hovered (profile-menu.ts). */
@@ -1039,14 +1090,14 @@
 }
 
 .ll-fullscreen-controls .ll-fullscreen-secondary {
-  width: calc(30px * var(--ll-fullscreen-scale, 1));
-  height: calc(30px * var(--ll-fullscreen-scale, 1));
+  width: calc(32px * var(--ll-fullscreen-scale, 1));
+  height: calc(32px * var(--ll-fullscreen-scale, 1));
   color: rgba(255, 255, 255, 0.55);
 }
 
 .ll-fullscreen-controls .ll-fullscreen-secondary svg {
-  width: calc(15px * var(--ll-fullscreen-scale, 1));
-  height: calc(12px * var(--ll-fullscreen-scale, 1));
+  width: calc(16px * var(--ll-fullscreen-scale, 1));
+  height: calc(13px * var(--ll-fullscreen-scale, 1));
 }
 
 /* Fallback CSS circular glass shell for shuffle/repeat when WebGL2 web-glass is unavailable. */
@@ -1123,8 +1174,11 @@
 /* Exit is the one control people hunt for, so its hover reads stronger than the rest. */
 .ll-fullscreen-exit:hover {
   --ll-glow: 2;
-  --ll-glass-filter: saturate(150%) blur(calc(4px * var(--ll-fullscreen-scale, 1))) brightness(1.14) var(--ll-lens, );
+  --ll-glass-filter: saturate(150%) blur(calc(20px * var(--ll-fullscreen-scale, 1))) brightness(1.14) var(--ll-lens, );
   transform: scale(1.16);
+}
+:where(.ll-liquid-glass) .ll-fullscreen-exit:hover {
+  --ll-glass-filter: saturate(150%) blur(calc(4px * var(--ll-fullscreen-scale, 1))) brightness(1.14) var(--ll-lens, );
 }
 .ll-fullscreen-exit:active {
   transition: --ll-touch 90ms ease, transform 160ms cubic-bezier(0.2, 0, 0, 1), box-shadow 240ms ease;
@@ -1134,7 +1188,7 @@
   transform: scale(1.1);
 }
 /* glass-press.ts stretches the button, and this keeps its icon in shape. */
-.ll-glass-press > * { scale: var(--ll-press-content, none); }
+:where(.ll-liquid-glass) .ll-glass-press > * { scale: var(--ll-press-content, none); }
 .ll-fullscreen-exit svg { width: calc(11px * var(--ll-fullscreen-scale, 1)); height: calc(11px * var(--ll-fullscreen-scale, 1)); }
 
 .ll-fullscreen-top-right-capsule {
@@ -1143,12 +1197,12 @@
   top: calc(6px * var(--ll-fullscreen-scale, 1));
   z-index: 4;
   display: flex;
-  gap: calc(8px * var(--ll-fullscreen-scale, 1));
+  gap: calc(6px * var(--ll-fullscreen-scale, 1));
   align-items: center;
   width: calc(144px * var(--ll-fullscreen-scale, 1));
   height: calc(28px * var(--ll-fullscreen-scale, 1));
   box-sizing: border-box;
-  padding: calc(2px * var(--ll-fullscreen-scale, 1)) calc(6px * var(--ll-fullscreen-scale, 1));
+  padding: calc(2px * var(--ll-fullscreen-scale, 1)) calc(8px * var(--ll-fullscreen-scale, 1));
   border-radius: calc(14px * var(--ll-fullscreen-scale, 1));
   border: 0;
   color: rgba(255, 255, 255, 0.88);
@@ -1258,18 +1312,41 @@
   transition: height 180ms ease;
 }
 
-/* The knob is the glass thumb drawn over the track (glass-thumb.ts). */
+/* Classic v1.5.0 native volume knob; hidden when Liquid Glass draws its own GlassThumb/ThumbGlass. */
 .ll-fullscreen-volume input::-webkit-slider-thumb {
   appearance: none;
   width: calc(14px * var(--ll-fullscreen-scale, 1));
   height: calc(8px * var(--ll-fullscreen-scale, 1));
-  opacity: 0;
+  border-radius: calc(4px * var(--ll-fullscreen-scale, 1));
+  background: #ffffff;
+  box-shadow: 0 calc(1px * var(--ll-fullscreen-scale, 1)) calc(3px * var(--ll-fullscreen-scale, 1)) rgba(0, 0, 0, 0.35);
+  transition: transform 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
 }
 
 .ll-fullscreen-volume.ll-volume-active input,
 .ll-fullscreen-volume input:active,
 .ll-fullscreen-volume input:focus-visible {
   height: calc(10px * var(--ll-fullscreen-scale, 1));
+}
+
+.ll-fullscreen-volume.ll-volume-active input::-webkit-slider-thumb,
+.ll-fullscreen-volume input:active::-webkit-slider-thumb,
+.ll-fullscreen-volume input:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.25, 1.75);
+  background-color: rgba(255, 255, 255, 0.65);
+  box-shadow: inset 0 0 0 calc(1px * var(--ll-fullscreen-scale, 1)) #ffffffb3,
+    0 calc(2px * var(--ll-fullscreen-scale, 1)) calc(5px * var(--ll-fullscreen-scale, 1)) #00000040;
+}
+
+:where(.ll-liquid-glass) .ll-fullscreen-volume input::-webkit-slider-thumb,
+:where(.ll-liquid-glass) .ll-fullscreen-volume.ll-volume-active input::-webkit-slider-thumb,
+:where(.ll-liquid-glass) .ll-fullscreen-volume input:active::-webkit-slider-thumb,
+:where(.ll-liquid-glass) .ll-fullscreen-volume input:focus-visible::-webkit-slider-thumb {
+  opacity: 0;
+  background: none;
+  box-shadow: none;
+  transform: none;
+  transition: none;
 }
 
 /* rust-glass's slider thumb (widgets/thumb.rs): a solid knob that lifts into a clear lens while held,
@@ -1280,8 +1357,8 @@
 .ll-glass-thumb {
   --ll-glass-scale: var(--ll-fullscreen-scale, 1);
   --ll-u: calc(1px * var(--ll-glass-scale));
-  /* LENS's refraction, depth, outer refraction and outer depth at this thumb's size (0.58). */
-  --ll-bevel: 11.6 5.45 3.5 0.93;
+  /* @abirwalker/web-glass Material.LENS scaled to this thumb's size (0.58). */
+  --ll-glass-material: lens 0.58;
   position: absolute;
   left: 0;
   top: 50%;
@@ -1323,7 +1400,8 @@
 
 .ll-fullscreen-controls [hidden],
 .ll-track-feedback[hidden],
-.ll-fullscreen-volume[hidden] {
+.ll-fullscreen-volume[hidden],
+.ll-glass-thumb[hidden] {
   display: none;
 }
 
@@ -1341,7 +1419,9 @@
   .ll-fullscreen-transport button:is(:hover, :active),
   .ll-track-actions > button:is(:hover, :active),
   .ll-fullscreen-controls .ll-fullscreen-secondary::before,
-  .ll-track-menu {
+  .ll-track-menu,
+  .ll-update-notice,
+  .ll-settings {
     background: rgb(40 40 44 / 92%);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;

@@ -98,8 +98,6 @@ export interface GlassThumbOptions {
   lifted: Size;
   /** A solid knob at rest. Without one the thumb only shows while lifted. */
   knob: boolean;
-  /** Minimum unscaled px clearance to keep between the resting knob and sibling icons at 0% / 100%. */
-  clearance?: number;
 }
 
 // rust-glass's lifted slider thumb is 34.6px tall; the rubber band and lens scale with ours.
@@ -107,6 +105,7 @@ const RUST_LIFTED_HEIGHT = 34.6;
 
 export interface ThumbRenderState {
   pos: number;
+  fill: number;
   width: number;
   height: number;
   lift: number;
@@ -138,15 +137,45 @@ export class GlassThumb {
   // Measured once per press: the track does not move along its axis during a drag.
   private box: DOMRect | null = null;
   private lastState: ThumbRenderState | null = null;
+  private enabled = false;
   private frame = 0;
   private last = 0;
 
-  constructor(track: HTMLElement, options: GlassThumbOptions) {
+  constructor(track: HTMLElement, options: GlassThumbOptions, enabled = true) {
     this.track = track;
     this.options = options;
     this.element.className = 'll-glass-thumb';
     this.element.setAttribute('aria-hidden', 'true');
-    this.resize.observe(track);
+    this.element.hidden = true;
+    if (enabled) this.setEnabled(true);
+  }
+
+  setEnabled(enabled: boolean) {
+    if (enabled === this.enabled) return;
+    this.enabled = enabled;
+    if (enabled) {
+      this.element.hidden = false;
+      this.resize.observe(this.track);
+      if (this.track.isConnected && this.track.offsetWidth > 0) this.measure();
+    } else {
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+      this.last = 0;
+      this.resize.disconnect();
+      this.held = false;
+      this.overflow = 0;
+      this.box = null;
+      this.lastState = null;
+      this.inset = 0;
+      this.thumb.lift.set(0);
+      this.track.style.removeProperty('--ll-thumb-inset');
+      this.track.style.removeProperty('--ll-fill');
+      this.element.hidden = true;
+      this.element.style.removeProperty('transform');
+      this.element.style.removeProperty('opacity');
+      this.element.style.removeProperty('--ll-thumb-lift');
+      this.element.style.removeProperty('--ll-knob');
+    }
   }
 
   /** Where the value sits along the track, from 0 to 1. */
@@ -154,6 +183,7 @@ export class GlassThumb {
     const value = Math.min(Math.max(fraction, 0), 1);
     if (value === this.fraction) return;
     this.fraction = value;
+    if (!this.enabled) return;
     if (this.hiddenAtRest()) {
       this.thumb.pos.set(this.target());
       return;
@@ -168,6 +198,7 @@ export class GlassThumb {
   }
 
   hold(held: boolean) {
+    if (!this.enabled) return;
     if (held === this.held) return;
     this.held = held;
     if (!held) {
@@ -179,7 +210,7 @@ export class GlassThumb {
 
   /** The pointer's x while held; past the ends of the track the thumb gives like rubber. */
   pointer(clientX: number) {
-    if (!this.held) return;
+    if (!this.enabled || !this.held) return;
     const box = this.box ??= this.track.getBoundingClientRect();
     const inset = this.travelInset();
     const left = box.left + inset;
@@ -190,16 +221,15 @@ export class GlassThumb {
   }
 
   dispose() {
-    cancelAnimationFrame(this.frame);
-    this.frame = 0;
-    this.resize.disconnect();
+    this.setEnabled(false);
   }
 
   private measure() {
     this.left = this.track.offsetLeft;
     this.width = this.track.offsetWidth;
     this.scale = parseFloat(getComputedStyle(this.track).getPropertyValue('--ll-fullscreen-scale')) || 1;
-    this.inset = this.computeInset();
+    // Match native <input type="range"> travel so a resting knob sits flush with both ends of the track.
+    this.inset = this.options.knob ? Math.min((this.options.rest.width * this.scale) / 2, this.width / 2) : 0;
     if (this.inset > 0) this.track.style.setProperty('--ll-thumb-inset', `${this.inset.toFixed(2)}px`);
     else this.track.style.removeProperty('--ll-thumb-inset');
     this.element.style.width = `${this.options.lifted.width * this.scale}px`;
@@ -208,36 +238,9 @@ export class GlassThumb {
     this.schedule();
   }
 
-  private computeInset() {
-    if (this.options.clearance === undefined || this.width <= 0) return 0;
-    const parent = this.track.parentElement;
-    if (!parent) return 0;
-    const trackRight = this.left + this.width;
-    let gap = Infinity;
-    for (const child of parent.children) {
-      if (
-        !(child instanceof HTMLElement) ||
-        child === this.track ||
-        child === this.element ||
-        child.hidden ||
-        child.classList.contains('ll-thumb-glass') ||
-        !child.offsetWidth
-      ) continue;
-      const left = child.offsetLeft;
-      const right = left + child.offsetWidth;
-      if (right <= this.left) gap = Math.min(gap, this.left - right);
-      else if (left >= trackRight) gap = Math.min(gap, left - trackRight);
-    }
-    if (!Number.isFinite(gap)) return 0;
-    // Keep even the lifted glass droplet clear of adjacent speaker icons at 0% / 100%.
-    const liftedHalf = (this.options.lifted.width * this.scale) / 2;
-    const needed = liftedHalf + this.options.clearance * this.scale - gap;
-    return Math.min(Math.max(0, needed), this.width / 2);
-  }
-
-  /** Scaled px inset at each end of the track for 0..1 travel, derived from sibling icon spacing. */
+  /** Scaled px inset at each end of the track for 0..1 travel (rest.width / 2 for knobbed sliders). */
   travelInset() {
-    return this.inset;
+    return this.enabled ? this.inset : 0;
   }
 
   private target() {
@@ -287,16 +290,23 @@ export class GlassThumb {
     // The knob turns clear early in the lift, and the lens keeps growing after.
     style.setProperty('--ll-knob', this.options.knob ? (Math.max(1 - lift * 1.35, 0) ** 1.2).toFixed(3) : '0');
     style.opacity = this.options.knob ? '' : opacity.toFixed(3);
+    // Map travel [inset .. width - inset] across 0..100% so inset thumbs reach 0% empty and 100% full
+    // without leaving an unfilled stub at max or a filled stub at min.
+    const inset = this.travelInset();
+    const span = this.width - inset * 2;
+    const fill = span > 0
+      ? Math.min(Math.max((this.thumb.pos.value - inset) / span, 0), 1)
+      : (this.width > 0 ? Math.min(Math.max(this.thumb.pos.value / this.width, 0), 1) : 0);
     // The filled part ends at the thumb, so the two move as one piece (slider.rs draws the fill to
     // the thumb). A hidden thumb at rest hands the fill back to the track's own value.
     if (this.width > 0 && (this.options.knob || this.held || frame.moving || frame.lift > 0)) {
-      const fill = Math.min(Math.max(this.thumb.pos.value / this.width, 0), 1) * 100;
-      this.track.style.setProperty('--ll-fill', `${fill.toFixed(3)}%`);
+      this.track.style.setProperty('--ll-fill', `${(fill * 100).toFixed(3)}%`);
     } else {
       this.track.style.removeProperty('--ll-fill');
     }
     this.lastState = {
       pos: this.thumb.pos.value,
+      fill,
       width: frame.width,
       height: frame.height,
       lift,

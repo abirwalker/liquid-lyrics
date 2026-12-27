@@ -26,13 +26,13 @@ export class GlassSegmented {
   private selected = 0;
   private held = false;
   private started = false;
+  private enabled = false;
   private frame = 0;
   private last = 0;
 
-  constructor(group: HTMLElement, buttons: HTMLElement[]) {
+  constructor(group: HTMLElement, buttons: HTMLElement[], enabled = true) {
     this.group = group;
     this.buttons = buttons;
-    group.classList.add('ll-glass-segmented');
     this.face.className = 'll-segmented-face';
     this.face.setAttribute('aria-hidden', 'true');
     this.labels = buttons.map(button => {
@@ -43,14 +43,42 @@ export class GlassSegmented {
     this.face.append(...this.labels);
     this.lens.className = 'll-glass-thumb';
     this.lens.setAttribute('aria-hidden', 'true');
-    group.append(this.face, this.lens);
-    group.addEventListener('pointerdown', this.down);
+    if (enabled) this.setEnabled(true);
+  }
+
+  setEnabled(enabled: boolean) {
+    if (enabled === this.enabled) return;
+    this.enabled = enabled;
+    if (enabled) {
+      this.group.classList.add('ll-glass-segmented');
+      this.group.append(this.face, this.lens);
+      this.group.addEventListener('pointerdown', this.down);
+      this.started = false;
+      this.schedule();
+    } else {
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+      this.last = 0;
+      this.held = false;
+      this.started = false;
+      this.group.removeEventListener('pointerdown', this.down);
+      window.removeEventListener('pointerup', this.up);
+      window.removeEventListener('pointercancel', this.up);
+      this.group.classList.remove('ll-glass-segmented');
+      this.face.remove();
+      this.lens.remove();
+    }
+  }
+
+  dispose() {
+    this.setEnabled(false);
   }
 
   /** Shows `index` as chosen. The first call once laid out places the pill without moving it. */
   select(index: number) {
     const changed = this.started && index !== this.selected;
     this.selected = index;
+    if (!this.enabled) return;
     // Lifted enough to stay up on the way across, as rust-glass does for a tap or a key.
     if (changed && this.thumb.lift.value < 0.3) this.thumb.lift.value = 0.31;
     this.schedule();

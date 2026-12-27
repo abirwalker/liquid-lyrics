@@ -1,29 +1,30 @@
-const GLASS_POPUPS_KEY = 'liquid-lyrics:glass-popups';
+const LIQUID_GLASS_KEY = 'liquid-lyrics:liquid-glass';
+const LIQUID_GLASS_CLASS = 'll-liquid-glass';
+// Opt-in for now; flip to true in a future build to make the new Liquid Glass the default.
+const DEFAULT_LIQUID_GLASS = false;
 
-// Off unless turned on under Settings, Experimental: the pop-out still needs refining.
-export function isGlassPopupsOn(): boolean {
-  return localStorage.getItem(GLASS_POPUPS_KEY) === 'on';
+const listeners = new Set<(on: boolean) => void>();
+
+export function isLiquidGlassOn(): boolean {
+  const stored = localStorage.getItem(LIQUID_GLASS_KEY);
+  if (stored === 'on') return true;
+  if (stored === 'off') return false;
+  return DEFAULT_LIQUID_GLASS;
 }
 
-export function setGlassPopupsOn(on: boolean): void {
-  localStorage.setItem(GLASS_POPUPS_KEY, on ? 'on' : 'off');
+export function setLiquidGlassOn(on: boolean): void {
+  localStorage.setItem(LIQUID_GLASS_KEY, on ? 'on' : 'off');
+  applyLiquidGlass();
+  for (const listener of [...listeners]) listener(on);
 }
 
-const CLEAR_GLASS_KEY = 'liquid-lyrics:clear-glass';
-const CLEAR_GLASS_CLASS = 'll-clear-glass';
-
-// Off unless turned on under Settings, Experimental: menus keep their grey glass by default.
-export function isClearGlassOn(): boolean {
-  return localStorage.getItem(CLEAR_GLASS_KEY) === 'on';
+/** Applies the Liquid Glass root class and returns an undo function. */
+export function applyLiquidGlass(): () => void {
+  document.documentElement.classList.toggle(LIQUID_GLASS_CLASS, isLiquidGlassOn());
+  return () => document.documentElement.classList.remove(LIQUID_GLASS_CLASS);
 }
 
-export function setClearGlassOn(on: boolean): void {
-  localStorage.setItem(CLEAR_GLASS_KEY, on ? 'on' : 'off');
-  applyClearGlass();
-}
-
-/** Shows the menus, Settings and the update card in clear glass while the experiment is on. Returns the undo. */
-export function applyClearGlass(): () => void {
-  document.documentElement.classList.toggle(CLEAR_GLASS_CLASS, isClearGlassOn());
-  return () => document.documentElement.classList.remove(CLEAR_GLASS_CLASS);
+export function onLiquidGlassChange(listener: (on: boolean) => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
 }

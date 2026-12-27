@@ -1,4 +1,5 @@
 import { LyricsView } from '../src/renderer/lyrics-view';
+import { applyLiquidGlass, setLiquidGlassOn } from '../src/storage/experiments';
 import { closeSettings, openSettings } from '../src/renderer/settings-panel';
 import type { Origin } from '../src/renderer/glass-morph';
 import { showUpdateNotice } from '../src/renderer/update-notice';
@@ -219,6 +220,7 @@ function romanizedFixture(): LyricsResult {
     ] },
   ] };
 }
+applyLiquidGlass();
 view.mount();
 view.setLyrics(fixture());
 
@@ -247,7 +249,7 @@ function measure() {
 Object.assign(window, { fixture: {
   view, fixture, spotifyInterludeFixture, backgroundFixture, overlappingTaggedBackingFixture, bracketFixture, sunflowerFixture, standaloneBackingFixture,
   forwardBackingFixture, rockabyeShapeFixture, pausedBackingFixture, emphasisFixture, romanizedFixture,
-  measure, seeks, visibility, closeSettings,
+  measure, seeks, visibility, closeSettings, setLiquidGlassOn,
   openSettings: () => openFixtureSettings(),
   closeNotes: () => { removeNotes?.(); removeNotes = null; },
   setSeekLag: (ms: number) => { seekLagMs = ms; },

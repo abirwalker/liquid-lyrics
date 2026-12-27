@@ -1,4 +1,4 @@
-import { isGlassPopupsOn } from '../storage/experiments';
+import { isLiquidGlassOn } from '../storage/experiments';
 import { markUpdateSeen } from '../storage/seen-version';
 import { GlassMorph, type Origin } from './glass-morph';
 import { LiveGlass } from './live-glass';
@@ -127,7 +127,7 @@ export function showUpdateNotice(version: string, changes: readonly string[],
   document.addEventListener('keydown', onKey, true);
   document.addEventListener('visibilitychange', onVisibility);
   onVisibility();
-  const grows = !!from && isGlassPopupsOn();
+  const grows = !!from && isLiquidGlassOn();
   backdrop.classList.toggle('ll-grows', grows);
   card.classList.toggle('ll-grows', grows);
   const unmount = mountSheet(backdrop);

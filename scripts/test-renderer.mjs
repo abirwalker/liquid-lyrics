@@ -1149,6 +1149,9 @@ try {
   assert.equal(await evaluate(`document.querySelector('.ll-player')===mainPlayerBefore`),true,'fullscreen reuses main player');
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen').getBoundingClientRect().width`),1148,'fallback spans viewport');
   assert.equal(await artworkVisible(),true,'fullscreen shows artwork independently of NPV');
+  assert.equal(await evaluate(`document.documentElement.classList.contains('ll-liquid-glass')`), false, 'Liquid Glass experiment is off by default');
+  assert.equal(await evaluate(`document.querySelectorAll('.ll-fullscreen > canvas:not(.ll-background), .ll-fullscreen [data-web-glass]').length`), 0, 'classic mode renders no WebGL2 glass layer');
+  assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').hidden && document.querySelector('.ll-fullscreen-timeline .ll-glass-thumb').hidden`), true, 'classic mode hides lifted glass slider thumbs');
   await evaluate(`document.querySelector('.ll-fullscreen-controls button[aria-label="Pause"]').click();
     document.querySelector('.ll-fullscreen-controls button[aria-label="Previous track"]').click();
     document.querySelector('.ll-fullscreen-controls button[aria-label="Next track"]').click();
@@ -1230,7 +1233,7 @@ try {
   await evaluate(`Spicetify.Player.toggleHeart = window.__syncToggle; delete window.__syncToggle;`);
   const menuGap = `(()=>{const m=document.querySelector('.ll-track-menu').getBoundingClientRect(),b=document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').getBoundingClientRect();return Math.hypot(m.left+m.width/2-b.left-b.width/2,m.top+m.height/2-b.top-b.height/2);})()`;
   const menuSettled = `(()=>{const m=document.querySelector('.ll-track-menu');return !m.classList.contains('ll-morphing')&&m.style.clipPath===''&&m.style.translate==='';})()`;
-  const menuForming = await evaluate(`(()=>{localStorage.setItem('liquid-lyrics:glass-popups','on');document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();const m=document.querySelector('.ll-track-menu');return{morphing:m.classList.contains('ll-morphing'),opacity:Number(m.style.opacity),gap:${menuGap}};})()`);
+  const menuForming = await evaluate(`(()=>{fixture.setLiquidGlassOn(true);document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();const m=document.querySelector('.ll-track-menu');return{morphing:m.classList.contains('ll-morphing'),opacity:Number(m.style.opacity),gap:${menuGap}};})()`);
   assert.ok(menuForming.morphing && menuForming.opacity === 1 && menuForming.gap < 2, `the menu starts as solid glass on its button: ${JSON.stringify(menuForming)}`);
   await until(menuSettled);
   assert.ok(await evaluate(menuSettled), 'the grown menu settles exactly in its place');
@@ -1305,8 +1308,9 @@ try {
   await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
   await evaluate('fixture.closeSettings()');
   await until(`document.querySelector('.ll-settings-backdrop')===null`);
-  const plainMenu = await evaluate(`(()=>{localStorage.removeItem('liquid-lyrics:glass-popups');document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();const m=document.querySelector('.ll-track-menu');return{morphing:m.classList.contains('ll-morphing'),animation:getComputedStyle(m).animationName};})()`);
-  assert.ok(!plainMenu.morphing && plainMenu.animation === 'll-track-menu-open', `with the experiment off, the menu opens as before: ${JSON.stringify(plainMenu)}`);
+  const plainMenu = await evaluate(`(()=>{fixture.setLiquidGlassOn(false);localStorage.removeItem('liquid-lyrics:liquid-glass');document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();const m=document.querySelector('.ll-track-menu');return{morphing:m.classList.contains('ll-morphing'),animation:getComputedStyle(m).animationName,filter:getComputedStyle(m).backdropFilter,canvasCount:document.querySelectorAll('.ll-fullscreen > canvas:not(.ll-background)').length};})()`);
+  assert.ok(!plainMenu.morphing && plainMenu.animation === 'll-track-menu-open' && plainMenu.filter.includes('brightness(0.9)') && plainMenu.canvasCount === 0,
+    `with the experiment off, the menu opens in classic grey glass without WebGL2: ${JSON.stringify(plainMenu)}`);
   await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   await command('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   assert.equal(await evaluate(`document.querySelector('.ll-track-menu').hidden`), true, 'with the experiment off, the menu closes at once');
@@ -1360,6 +1364,8 @@ try {
   await until(`document.querySelector('.ll-fullscreen-repeat').getAttribute('aria-label') === 'Repeat one'`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-repeat').getAttribute('aria-label')`),'Repeat one','repeat-one label follows Spotify');
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-volume input').style.getPropertyValue('--ll-volume')`),'25%','volume fill follows Spotify');
+  await evaluate(`fixture.setLiquidGlassOn(true)`);
+  await until(`!document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').hidden`);
   const volumeRest = await evaluate(`(()=>{const e=document.querySelector('.ll-fullscreen-volume input'),r=e.getBoundingClientRect(),inset=parseFloat(e.style.getPropertyValue('--ll-thumb-inset'))||0,span=r.width-inset*2;return{x:r.x+inset+span*.25,y:r.y+r.height/2,height:r.height,capsuleHeight:e.parentElement.getBoundingClientRect().height};})()`);
   await command('Input.dispatchMouseEvent',{type:'mousePressed',x:volumeRest.x,y:volumeRest.y,button:'left',clickCount:1});
   await until(`document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height > ${volumeRest.height * 2}`);
@@ -1547,7 +1553,7 @@ try {
   await wait(400); await until(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`);
   assert.equal(await evaluate(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`),true,'real browser fullscreen enters on user activation');
   // Full screen draws only the full-screen element, so a sheet outside it would stay hidden.
-  const settingsForming = await evaluate(`(()=>{localStorage.setItem('liquid-lyrics:glass-popups','on');const c=document.querySelector('.ll-fullscreen-exit');c.focus();fixture.openSettings();const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect(),b=c.getBoundingClientRect();return{morphing:s.classList.contains('ll-morphing'),gap:Math.hypot(r.left+r.width/2-b.left-b.width/2,r.top+r.height/2-b.top-b.height/2),sheet:[r.left,r.top,r.width,r.height].map(Math.round),control:[b.left,b.top,b.width,b.height].map(Math.round)};})()`);
+  const settingsForming = await evaluate(`(()=>{fixture.setLiquidGlassOn(true);const c=document.querySelector('.ll-fullscreen-exit');c.focus();fixture.openSettings();const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect(),b=c.getBoundingClientRect();return{morphing:s.classList.contains('ll-morphing'),gap:Math.hypot(r.left+r.width/2-b.left-b.width/2,r.top+r.height/2-b.top-b.height/2),sheet:[r.left,r.top,r.width,r.height].map(Math.round),control:[b.left,b.top,b.width,b.height].map(Math.round)};})()`);
   assert.ok(settingsForming.morphing && settingsForming.gap < 2, `settings grow out of the control that opened them: ${JSON.stringify(settingsForming)}`);
   await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
   assert.equal(await evaluate("document.fullscreenElement.contains(document.querySelector('.ll-settings-backdrop'))"),true,'settings open on top of full screen');
@@ -1560,13 +1566,20 @@ try {
   assert.ok(settingsClosing.shown && settingsClosing.closing && settingsClosing.inert, `closed settings shrink away without taking input: ${JSON.stringify(settingsClosing)}`);
   await until(`document.querySelector('.ll-settings-backdrop')===null`);
   assert.equal(await evaluate(`document.querySelector('.ll-settings-backdrop')`), null, 'closed settings are removed once they have shrunk away');
-  const popupSwitch = `[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Glass pop-out menus').querySelector('.ll-settings-switch')`;
-  await evaluate(`localStorage.removeItem('liquid-lyrics:glass-popups');fixture.openSettings()`);
+  const liquidGlassSwitch = `[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Liquid Glass').querySelector('.ll-settings-switch')`;
+  const debugSwitch = `[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Debug logging').querySelector('.ll-settings-switch')`;
+  const sheetGlass = `getComputedStyle(document.querySelector('.ll-settings')).backdropFilter`;
+  await evaluate(`fixture.setLiquidGlassOn(false);localStorage.removeItem('liquid-lyrics:liquid-glass');fixture.openSettings()`);
   assert.equal(await evaluate(`document.querySelector('.ll-settings').classList.contains('ll-morphing')`), false, 'with the experiment off, settings open as before');
-  assert.equal(await evaluate(`${popupSwitch}.getAttribute('aria-checked')`), 'false', 'the glass pop-out experiment is off by default');
+  assert.equal(await evaluate(`[...document.querySelectorAll('.ll-settings-label')].some(l => l.textContent === 'Glass pop-out menus' || l.textContent === 'Clear glass menus')`), false, 'separate pop-out and clear glass switches are replaced by the single Liquid Glass switch');
+  assert.ok(await evaluate(`${liquidGlassSwitch}.getAttribute('aria-checked') === 'false' && ${sheetGlass}.includes('brightness(0.9)') && !document.querySelector('.ll-glass-switch') && !document.querySelector('.ll-glass-segmented')`),
+    'Liquid Glass is off by default with classic grey glass and plain controls');
+  await evaluate(`${liquidGlassSwitch}.click()`);
+  assert.ok(await evaluate(`localStorage.getItem('liquid-lyrics:liquid-glass') === 'on' && document.documentElement.classList.contains('ll-liquid-glass') && ${sheetGlass}.includes('brightness(0.38)') && !!document.querySelector('.ll-glass-switch') && !!document.querySelector('.ll-glass-segmented')`),
+    'turning Liquid Glass on enables clear glass menus, glass switches, and glass segmented controls live');
   // The switch's knob is the slider's lens: a press lifts it clear in place, and the change carries it across.
-  const knobState = `(()=>{const t=${popupSwitch},k=t.querySelector('.ll-glass-thumb'),r=k.getBoundingClientRect(),b=t.getBoundingClientRect();return{lift:Number(k.style.getPropertyValue('--ll-thumb-lift')),knob:Number(k.style.getPropertyValue('--ll-knob')),on:Number(t.style.getPropertyValue('--ll-switch-on')),x:r.left+r.width/2-b.left,lens:getComputedStyle(k).backdropFilter};})()`;
-  const knobRest = await evaluate(`(()=>{const t=${popupSwitch};t.scrollIntoView({block:'center'});const b=t.getBoundingClientRect();return{x:b.left+b.width/2,y:b.top+b.height/2,state:${knobState}};})()`);
+  const knobState = `(()=>{const t=${debugSwitch},k=t.querySelector('.ll-glass-thumb'),r=k.getBoundingClientRect(),b=t.getBoundingClientRect();return{lift:Number(k.style.getPropertyValue('--ll-thumb-lift')),knob:Number(k.style.getPropertyValue('--ll-knob')),on:Number(t.style.getPropertyValue('--ll-switch-on')),x:r.left+r.width/2-b.left,lens:getComputedStyle(k).backdropFilter};})()`;
+  const knobRest = await evaluate(`(()=>{const t=${debugSwitch};t.scrollIntoView({block:'center'});const b=t.getBoundingClientRect();return{x:b.left+b.width/2,y:b.top+b.height/2,state:${knobState}};})()`);
   assert.ok(knobRest.state.knob > .99 && knobRest.state.lift === 0 && knobRest.state.on === 0 && Math.abs(knobRest.state.x - 12) < 1,
     `an off switch shows a solid knob at its start: ${JSON.stringify(knobRest)}`);
   await command('Input.dispatchMouseEvent',{type:'mousePressed',x:knobRest.x,y:knobRest.y,button:'left',clickCount:1});
@@ -1581,15 +1594,7 @@ try {
   await until(`(s=>s.lift===0&&s.on===1)(${knobState})`);
   const knobOn = await evaluate(knobState);
   assert.ok(knobOn.knob > .99 && Math.abs(knobOn.x - 28) < 1, `and settles as a solid knob at the end: ${JSON.stringify(knobOn)}`);
-  assert.equal(await evaluate(`localStorage.getItem('liquid-lyrics:glass-popups')`), 'on', 'the experiment switch turns the glass pop-out on');
-  const clearSwitch = `[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Clear glass menus').querySelector('.ll-settings-switch')`;
-  const sheetGlass = `getComputedStyle(document.querySelector('.ll-settings')).backdropFilter`;
-  assert.ok(await evaluate(`${clearSwitch}.getAttribute('aria-checked')==='false' && ${sheetGlass}.includes('brightness(0.9)')`), 'menus keep the grey glass by default');
-  await evaluate(`${clearSwitch}.click()`);
-  assert.ok(await evaluate(`document.documentElement.classList.contains('ll-clear-glass') && ${sheetGlass}.includes('brightness(0.38)')`), 'the clear glass switch takes effect at once, separately from the pop-out');
-  await evaluate(`${clearSwitch}.click()`);
-  assert.ok(await evaluate(`!document.documentElement.classList.contains('ll-clear-glass') && ${sheetGlass}.includes('brightness(0.9)')`), 'and turns back to grey glass');
-  await evaluate(`localStorage.removeItem('liquid-lyrics:clear-glass')`);
+  await evaluate(`${debugSwitch}.click()`);
   const showButton = `[...document.querySelectorAll('.ll-settings-action')].find(b=>b.textContent==='Show')`;
   const notesForming = await evaluate(`(()=>{const b=${showButton}.getBoundingClientRect();${showButton}.click();{const n=document.querySelector('.ll-update-notice'),r=n.getBoundingClientRect(),inset=/inset\\((\\S+)px (\\S+)px/.exec(n.style.clipPath);return{settings:!!document.querySelector('.ll-settings-backdrop'),morphing:n.classList.contains('ll-morphing'),gap:Math.hypot(r.left+r.width/2-b.left-b.width/2,r.top+r.height/2-b.top-b.height/2),width:inset?r.width-2*parseFloat(inset[2]):r.width,button:b.width};}})()`);
   assert.ok(!notesForming.settings && notesForming.morphing && notesForming.gap < 2 && Math.abs(notesForming.width - notesForming.button) < 2,
@@ -1597,8 +1602,11 @@ try {
   await until(`!document.querySelector('.ll-update-notice').classList.contains('ll-morphing')`);
   await evaluate('fixture.closeNotes()');
   await evaluate('fixture.openSettings()');
-  await evaluate(`${popupSwitch}.click();fixture.closeSettings()`);
-  assert.equal(await evaluate(`localStorage.getItem('liquid-lyrics:glass-popups')===null||localStorage.getItem('liquid-lyrics:glass-popups')==='off'`), true, 'and off again');
+  await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
+  await evaluate(`${liquidGlassSwitch}.click()`);
+  assert.ok(await evaluate(`localStorage.getItem('liquid-lyrics:liquid-glass') === 'off' && !document.documentElement.classList.contains('ll-liquid-glass') && ${sheetGlass}.includes('brightness(0.9)') && !document.querySelector('.ll-glass-switch') && !document.querySelector('.ll-glass-segmented')`),
+    'turning Liquid Glass off restores classic grey glass and plain controls live');
+  await evaluate('fixture.closeSettings()');
   assert.equal(await evaluate(`document.querySelector('.ll-settings-backdrop')`), null, 'with the experiment off, settings close at once');
   // Toggling romanization settings must leave non-romanized songs untouched, while still updating romanized ones.
   await evaluate(`(() => {
@@ -1641,7 +1649,8 @@ try {
   await evaluate(`[...document.querySelectorAll('.ll-settings-segmented button')].find(button => button.textContent === 'Above').click()`);
   assert.equal(await evaluate("fixture.view.player.currentLyricGroups[0]?.mainLine.getLine().words[0]?.ruby?.[0]?.word"),
     'kimi', 'changing romanization position rebuilds romanized lyrics');
-  // The chosen position is a white pill that slides between the labels as the slider's lens.
+  // The chosen position is a white pill that slides between the labels as the slider's lens when Liquid Glass is on.
+  await evaluate(`fixture.setLiquidGlassOn(true)`);
   const pillState = `(()=>{const g=document.querySelector('.ll-glass-segmented'),f=g.querySelector('.ll-segmented-face'),l=g.querySelector('.ll-glass-thumb'),m=/inset\\(([-\\d.]+)px ([-\\d.]+)px ([-\\d.]+)px ([-\\d.]+)px/.exec(f.style.clipPath),w=g.offsetWidth,left=+m[4],right=w-+m[2];return{center:(left+right)/2,width:right-left,lift:Number(l.style.getPropertyValue('--ll-thumb-lift')),lens:Number(l.style.opacity),face:Number(f.style.getPropertyValue('--ll-face'))};})()`;
   const cellOf = label => `(b=>({center:b.offsetLeft+b.offsetWidth/2,width:b.offsetWidth}))([...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent===${JSON.stringify(label)}))`;
   const [above, below] = [await evaluate(cellOf('Above')), await evaluate(cellOf('Below'))];
@@ -1669,6 +1678,7 @@ try {
     `and settles under it at its width: ${JSON.stringify({ pillSettled, below })}`);
   await evaluate(`[...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent==='Above').click()`);
   await until(restingAt(above));
+  await evaluate(`fixture.setLiquidGlassOn(false);localStorage.removeItem('liquid-lyrics:liquid-glass')`);
   await evaluate(`[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Show romanization').querySelector('.ll-settings-switch').click()`);
   assert.equal(await evaluate("fixture.view.player.currentLyricGroups[0]?.mainLine.getLine().words[0]?.ruby"),
     undefined, 'turning romanization off removes it from romanized lyrics');

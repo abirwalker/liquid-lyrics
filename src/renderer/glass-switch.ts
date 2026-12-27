@@ -20,24 +20,52 @@ export class GlassSwitch {
   private on = false;
   private held = false;
   private started = false;
+  private enabled = false;
   private frame = 0;
   private last = 0;
 
-  constructor(toggle: HTMLElement) {
+  constructor(toggle: HTMLElement, enabled = true) {
     this.toggle = toggle;
     this.element.className = 'll-glass-thumb';
     this.element.setAttribute('aria-hidden', 'true');
     this.element.style.width = `${LIFTED.width}px`;
     this.element.style.height = `${LIFTED.height}px`;
-    toggle.classList.add('ll-glass-switch');
-    toggle.append(this.element);
-    toggle.addEventListener('pointerdown', this.down);
+    if (enabled) this.setEnabled(true);
+  }
+
+  setEnabled(enabled: boolean) {
+    if (enabled === this.enabled) return;
+    this.enabled = enabled;
+    if (enabled) {
+      this.toggle.classList.add('ll-glass-switch');
+      this.toggle.append(this.element);
+      this.toggle.addEventListener('pointerdown', this.down);
+      this.started = false;
+      this.set(this.on);
+    } else {
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+      this.last = 0;
+      this.held = false;
+      this.started = false;
+      this.toggle.removeEventListener('pointerdown', this.down);
+      window.removeEventListener('pointerup', this.up);
+      window.removeEventListener('pointercancel', this.up);
+      this.toggle.classList.remove('ll-glass-switch');
+      this.toggle.style.removeProperty('--ll-switch-on');
+      this.element.remove();
+    }
+  }
+
+  dispose() {
+    this.setEnabled(false);
   }
 
   /** Shows the switch on or off. The first call places the knob without moving it. */
   set(on: boolean) {
     const changed = this.started && on !== this.on;
     this.on = on;
+    if (!this.enabled) return;
     if (!this.started) {
       this.started = true;
       this.thumb.pos.set(this.home());

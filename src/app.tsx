@@ -11,7 +11,7 @@ import { MARKED_INSTRUMENTAL_SOURCE, setMarkedInstrumental } from './storage/ins
 import { isAutoRomanizeOn, isJapaneseDictPromptDeclined, isRomanizationOn } from './storage/romanization-setting';
 import { needsUpdateNotice, usedBefore } from './storage/seen-version';
 import { defaultCache } from './storage/cache';
-import { applyClearGlass } from './storage/experiments';
+import { applyLiquidGlass } from './storage/experiments';
 import type { Origin } from './renderer/glass-morph';
 import { showUpdateNotice } from './renderer/update-notice';
 import { closeJapaneseDictPrompt, showJapaneseDictPrompt } from './renderer/japanese-dict-prompt';
@@ -121,7 +121,7 @@ async function main() {
   teardown.push(watchForLegacyCopy(yieldToLegacyCopy, instance));
   exposeCleanUp();
   teardown.push(() => { if (window.LiquidLyrics?.cleanUp === cleanUp) delete window.LiquidLyrics; });
-  teardown.push(applyClearGlass());
+  teardown.push(applyLiquidGlass());
   scheduleCheck(false);
   const events = new AbortController();
   teardown.push(() => events.abort());

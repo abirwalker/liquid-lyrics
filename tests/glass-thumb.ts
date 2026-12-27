@@ -1,4 +1,5 @@
-import { rubberBand, Spring, Thumb } from '../src/renderer/glass-thumb';
+import { Spring } from '@abirwalker/web-glass';
+import { rubberBand, Thumb } from '../src/renderer/glass-thumb';
 
 // Ported from rust-glass's own tests (widgets/thumb.rs, animation.rs), so the TypeScript port is held
 // to the same numbers.

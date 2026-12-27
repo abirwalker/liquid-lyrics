@@ -3,6 +3,7 @@
 // pointer like rubber, a light rises where it was pressed, and on release it settles with one soft
 // give rather than a wobble, so icons that grow with the glass do not shake on the way down.
 import { Spring, type Tuning } from '@abirwalker/web-glass';
+import { isLiquidGlassOn, onLiquidGlassChange } from '../storage/experiments';
 import { rubberBand } from './glass-thumb';
 
 const PRESS_HOLD: Tuning = { response: 0.24, damping: 0.78 };
@@ -35,6 +36,7 @@ interface Press {
 export class GlassPress {
   private readonly presses = new Map<HTMLElement, Press>();
   private readonly motion = matchMedia('(prefers-reduced-motion: reduce)');
+  private readonly stopExperiment: () => void;
   private held: Press | null = null;
   private frame = 0;
   private last = 0;
@@ -48,21 +50,41 @@ export class GlassPress {
         held: false, dx: 0, dy: 0, inside: false, width: 0, height: 0, scale: 1, originX: 0, originY: 0, box: null, drawn: false,
       });
     }
+    this.stopExperiment = onLiquidGlassChange(on => {
+      if (!on) this.reset();
+    });
   }
 
-  dispose() {
+  private reset() {
     this.listen(false);
     cancelAnimationFrame(this.frame);
     this.frame = 0;
+    this.last = 0;
+    this.held = null;
+    for (const press of this.presses.values()) {
+      press.held = false;
+      press.drawn = false;
+      press.press.set(0);
+      press.pullX.set(0);
+      press.pullY.set(0);
+      press.glow.set(0);
+      press.button.classList.remove('ll-pressing');
+      clear(press.button);
+    }
+  }
+
+  dispose() {
+    this.stopExperiment();
+    this.reset();
     for (const press of this.presses.values()) {
       press.button.removeEventListener('pointerdown', this.down);
       press.button.classList.remove('ll-glass-press', 'll-pressing');
-      clear(press.button);
     }
     this.presses.clear();
   }
 
   private down = (event: PointerEvent) => {
+    if (!isLiquidGlassOn()) return;
     if (!event.isPrimary || event.button !== 0) return;
     const press = this.presses.get(event.currentTarget as HTMLElement);
     if (!press) return;

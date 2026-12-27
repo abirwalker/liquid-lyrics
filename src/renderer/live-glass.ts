@@ -1,40 +1,59 @@
+import { Corner, Material } from '@abirwalker/web-glass';
+import { Lenses } from '@abirwalker/web-glass/dom';
+import { isLiquidGlassOn, onLiquidGlassChange } from '../storage/experiments';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Beyond this distance the pointer no longer brightens a surface's rim.
 const LIGHT_REACH_PX = 260;
+// Classic v1.5.0 SVG lens safety limits matching @abirwalker/web-glass's Lenses.
+const MAX_LENS_AREA = 1_048_576;
+const MAX_LENS_SIDE = 4096;
 
-/** How a surface bends its backdrop, in CSS px: rust-glass's refraction, depth, outer_refraction and outer_depth. */
-interface Bevel {
-  refraction: number;
-  depth: number;
-  outerRefraction: number;
-  outerDepth: number;
-}
+// Segmented pill uses LENS's calmer bend (0.72 refraction, 0.55 depth).
+const SEGMENTED_LENS: Material = {
+  ...Material.LENS,
+  refraction: Material.LENS.refraction * 0.72,
+  depth: Material.LENS.depth * 0.55,
+};
 
-// rust-glass's Material::REGULAR, for surfaces that set no --ll-bevel.
-const REGULAR_BEVEL: Bevel = { refraction: 17, depth: 13, outerRefraction: 3, outerDepth: 4 };
+const MATERIALS: Record<string, Material> = {
+  regular: Material.REGULAR,
+  clear: Material.CLEAR,
+  thick: Material.THICK,
+  lens: Material.LENS,
+  segmented: SEGMENTED_LENS,
+};
 
-function readBevel(style: CSSStyleDeclaration): Bevel {
+function readMaterial(style: CSSStyleDeclaration, scale: number): Material {
+  const token = style.getPropertyValue('--ll-glass-material').trim();
+  if (token) {
+    const [name, factorRaw] = token.split(/\s+/);
+    const preset = MATERIALS[name.toLowerCase()];
+    if (preset) {
+      const factor = factorRaw !== undefined ? Number(factorRaw) : 1;
+      const k = (Number.isFinite(factor) && factor > 0 ? factor : 1) * scale;
+      return k === 1 ? preset : Material.scaled(preset, k);
+    }
+  }
   const values = style.getPropertyValue('--ll-bevel').trim().split(/\s+/).map(Number);
-  if (values.length !== 4 || values.some(value => !Number.isFinite(value))) return REGULAR_BEVEL;
-  const [refraction, depth, outerRefraction, outerDepth] = values as [number, number, number, number];
-  return { refraction, depth, outerRefraction, outerDepth };
-}
-
-// From rust-glass's glass.wgsl: a quarter circle bevel, 1 at the rim and falling steeply to 0 where
-// the curved part ends. The steep start is what squeezes and mirrors the backdrop right at the edge.
-function bevelProfile(t: number): number {
-  const u = 1 - Math.min(Math.max(t, 0), 1);
-  return 1 - Math.sqrt(Math.max(1 - u * u, 0));
+  if (values.length === 4 && values.every(Number.isFinite)) {
+    const [refraction, depth, outerRefraction, outerDepth] = values as [number, number, number, number];
+    const custom: Material = { ...Material.REGULAR, refraction, depth, outerRefraction, outerDepth };
+    return scale === 1 ? custom : Material.scaled(custom, scale);
+  }
+  return scale === 1 ? Material.REGULAR : Material.scaled(Material.REGULAR, scale);
 }
 
 /**
- * Makes the full-screen glass react to what's around it: each surface bends its backdrop at the
- * edge through an SVG lens sized to it, and its rim lights up on the side facing the pointer.
+ * Makes CSS-backed glass surfaces react to what's around them: each surface bends its backdrop
+ * at the edge through @abirwalker/web-glass/dom Lenses (or v1.5.0's classic bevel when Liquid
+ * Glass is off), and lights its rim on the side facing the pointer.
  * CSS reads `--ll-lens`, `--ll-light-angle`, `--ll-light`, `--ll-px` and `--ll-py`.
  */
 export class LiveGlass {
-  private readonly svg = document.createElementNS(SVG_NS, 'svg');
-  private readonly lenses = new Map<string, string>();
+  private readonly webLenses = new Lenses();
+  private readonly classicSvg = document.createElementNS(SVG_NS, 'svg');
+  private readonly classicLenses = new Map<string, string>();
   private readonly suspended = new Set<HTMLElement>();
   private readonly resize = new ResizeObserver(entries => {
     for (const entry of entries) {
@@ -48,17 +67,33 @@ export class LiveGlass {
   private pointerY = 0;
   private pointerInside = false;
   private readonly surfaces: HTMLElement[];
+  private readonly stopExperiment: () => void;
 
   constructor(surfaces: HTMLElement[]) {
     this.surfaces = surfaces;
-    this.svg.setAttribute('aria-hidden', 'true');
-    this.svg.setAttribute('width', '0');
-    this.svg.setAttribute('height', '0');
-    this.svg.style.position = 'absolute';
-    document.body.append(this.svg);
+    this.classicSvg.setAttribute('aria-hidden', 'true');
+    this.classicSvg.setAttribute('width', '0');
+    this.classicSvg.setAttribute('height', '0');
+    this.classicSvg.style.cssText = 'position:absolute;pointer-events:none';
     for (const surface of surfaces) this.resize.observe(surface);
     document.addEventListener('pointermove', this.onPointerMove, { passive: true });
     document.addEventListener('pointerout', this.onPointerOut, { passive: true });
+    this.stopExperiment = onLiquidGlassChange(() => this.refresh());
+  }
+
+  /** Re-measures connected surfaces (e.g. after toggling Liquid Glass mode). */
+  refresh() {
+    const on = isLiquidGlassOn();
+    for (const surface of this.surfaces) {
+      if (!surface.isConnected) continue;
+      this.measureSurface(surface);
+    }
+    if (on) {
+      this.webLenses.sweep();
+      this.clearClassic();
+    } else {
+      this.webLenses.dispose();
+    }
   }
 
   /** Suspends per-frame pointer highlight writes for surfaces handled by WebGL2, keeping cached --ll-lens ready for fallback. */
@@ -84,20 +119,37 @@ export class LiveGlass {
     if (!w || !h) return;
     const style = getComputedStyle(target);
     const radius = Math.min(parseFloat(style.borderTopLeftRadius) || 0, w / 2, h / 2);
-    const scale = parseFloat(style.getPropertyValue('--ll-glass-scale')) || 1;
-    target.style.setProperty('--ll-lens', this.lens(w, h, radius, readBevel(style), scale));
+    let url: string;
+    if (isLiquidGlassOn()) {
+      const minHalf = Math.min(w, h) / 2;
+      const corner = radius >= minHalf * 0.98 ? Corner.CAPSULE : Corner.radius(Math.round(radius));
+      const scale = parseFloat(style.getPropertyValue('--ll-glass-scale')) || 1;
+      url = this.webLenses.lens(w, h, corner, readMaterial(style, scale));
+    } else {
+      url = this.classicLens(w, h, radius);
+    }
+    if (url) target.style.setProperty('--ll-lens', url);
+    else target.style.removeProperty('--ll-lens');
   }
 
   dispose() {
+    this.stopExperiment();
     cancelAnimationFrame(this.frame);
     this.resize.disconnect();
     document.removeEventListener('pointermove', this.onPointerMove);
     document.removeEventListener('pointerout', this.onPointerOut);
-    this.svg.remove();
+    this.webLenses.dispose();
+    this.clearClassic();
     this.suspended.clear();
     for (const surface of this.surfaces) {
       for (const name of ['--ll-lens', '--ll-light-angle', '--ll-light', '--ll-px', '--ll-py']) surface.style.removeProperty(name);
     }
+  }
+
+  private clearClassic() {
+    this.classicLenses.clear();
+    this.classicSvg.replaceChildren();
+    this.classicSvg.remove();
   }
 
   private onPointerMove = (event: PointerEvent) => {
@@ -155,13 +207,12 @@ export class LiveGlass {
     });
   };
 
-  // Displacement map for a rounded rectangle, after rust-glass's lens(): flat in the middle, and
-  // near the outline each pixel shows the backdrop from further inside, with a thin opposite ring
-  // right at the edge that pulls in light from outside. The curved part never gets wider than the
-  // shape, and the bend shrinks with it (paint.rs), so small controls keep the same look.
-  private lens(w: number, h: number, radius: number, bevel: Bevel, scale: number) {
-    const key = `${w}x${h}r${Math.round(radius)}b${bevel.refraction}-${bevel.depth}-${bevel.outerRefraction}-${bevel.outerDepth}s${scale}`;
-    const cached = this.lenses.get(key);
+  // Classic v1.5.0 rounded-rectangle bevel lens used when Liquid Glass is off.
+  private classicLens(w: number, h: number, radius: number) {
+    if (w * h > MAX_LENS_AREA || Math.max(w, h) > MAX_LENS_SIDE) return '';
+    const rRounded = Math.round(radius);
+    const key = `c${w}x${h}r${rRounded}`;
+    const cached = this.classicLenses.get(key);
     if (cached) return cached;
 
     const canvas = document.createElement('canvas');
@@ -169,36 +220,20 @@ export class LiveGlass {
     canvas.height = h;
     const context = canvas.getContext('2d');
     if (!context) return '';
-    const fit = Math.min((Math.min(w, h) / 2) * 0.98 / Math.max(bevel.depth * scale, 0.1), 1);
-    const depth = Math.max(bevel.depth * scale * fit, 0.5);
-    const inner = bevel.refraction * scale * Math.max(fit, 0.35);
-    const outer = bevel.outerRefraction * scale * fit;
-    const outerDepth = Math.max(bevel.outerDepth * scale * fit, 0.5);
-    // feDisplacementMap moves by scale * (channel - 0.5), so the largest shift must fit in half the scale.
-    const range = 2 * Math.max(inner, outer, 0.5) * 1.02;
+
     const image = context.createImageData(w, h);
+    const rim = Math.max(3, radius * 0.35);
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const dx = x + 0.5 - w / 2;
         const dy = y + 0.5 - h / 2;
-        const ax = Math.abs(dx) - (w / 2 - radius);
-        const ay = Math.abs(dy) - (h / 2 - radius);
-        const cx = Math.max(ax, 0);
-        const cy = Math.max(ay, 0);
-        const corner = Math.hypot(cx, cy);
-        const inside = Math.max(-(corner + Math.min(Math.max(ax, ay), 0) - radius), 0);
-        // Outward normal of the outline: radial in the corners, straight along the sides.
-        let nx = 0;
-        let ny = 0;
-        if (corner > 0) {
-          nx = (cx / corner) * Math.sign(dx);
-          ny = (cy / corner) * Math.sign(dy);
-        } else if (ax > ay) nx = Math.sign(dx);
-        else ny = Math.sign(dy);
-        const shift = outer * bevelProfile(inside / outerDepth) - inner * bevelProfile(inside / depth);
+        const qx = Math.max(Math.abs(dx) - (w / 2 - radius), 0) * Math.sign(dx);
+        const qy = Math.max(Math.abs(dy) - (h / 2 - radius), 0) * Math.sign(dy);
+        const length = Math.hypot(qx, qy) || 1;
+        const strength = Math.min(Math.max(1 - (radius - length) / rim, 0), 1) ** 2;
         const i = (y * w + x) * 4;
-        image.data[i] = Math.round(255 * (0.5 + (nx * shift) / range));
-        image.data[i + 1] = Math.round(255 * (0.5 + (ny * shift) / range));
+        image.data[i] = 128 - (qx / length) * strength * 127;
+        image.data[i + 1] = 128 - (qy / length) * strength * 127;
         image.data[i + 2] = 128;
         image.data[i + 3] = 255;
       }
@@ -211,12 +246,13 @@ export class LiveGlass {
     const shift = document.createElementNS(SVG_NS, 'feDisplacementMap');
     setAttributes(filter, { id, x: 0, y: 0, width: w, height: h, filterUnits: 'userSpaceOnUse', 'color-interpolation-filters': 'sRGB' });
     setAttributes(map, { href: canvas.toDataURL(), x: 0, y: 0, width: w, height: h, result: 'map', preserveAspectRatio: 'none' });
-    setAttributes(shift, { in: 'SourceGraphic', in2: 'map', scale: range.toFixed(2), xChannelSelector: 'R', yChannelSelector: 'G' });
+    setAttributes(shift, { in: 'SourceGraphic', in2: 'map', scale: Math.round(radius * 0.45), xChannelSelector: 'R', yChannelSelector: 'G' });
     filter.append(map, shift);
-    this.svg.append(filter);
+    if (!this.classicSvg.isConnected) document.body.append(this.classicSvg);
+    this.classicSvg.append(filter);
 
     const value = `url(#${id})`;
-    this.lenses.set(key, value);
+    this.classicLenses.set(key, value);
     return value;
   }
 }

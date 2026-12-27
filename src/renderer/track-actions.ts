@@ -1,4 +1,4 @@
-import { isGlassPopupsOn } from '../storage/experiments';
+import { isLiquidGlassOn } from '../storage/experiments';
 import { GlassMorph, originOf, type Origin } from './glass-morph';
 import { GlassPress } from './glass-press';
 import { SETTINGS_ICON } from './settings-panel';
@@ -218,7 +218,7 @@ export class TrackActions {
     this.menuOpen = false;
     this.more.setAttribute('aria-expanded', 'false');
     if (!wasOpen) return;
-    if (isGlassPopupsOn() && shrink) {
+    if (isLiquidGlassOn() && shrink) {
       this.menu.inert = true;
       this.morph.close(originOf(this.more), () => {
         this.menu.hidden = true;
@@ -299,7 +299,7 @@ export class TrackActions {
     const openSettings = this.openSettings;
     // Settings grows out of the menu it replaces rather than the menu shrinking back into its button.
     if (openSettings) action('Settings', SETTINGS_ICON, from => openSettings(from), true, false, true);
-    const grows = isGlassPopupsOn();
+    const grows = isLiquidGlassOn();
     this.menu.classList.toggle('ll-grows', grows);
     this.menu.hidden = false;
     this.menu.inert = false;
