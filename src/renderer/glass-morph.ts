@@ -51,6 +51,15 @@ export class GlassMorph {
   private grows = false;
   // Screen pixels per CSS pixel of the panel, where a zoomed page or full-screen view scales it.
   private zoom = 1;
+  private originX = 0;
+  private originY = 0;
+  private layoutX = 0;
+  private layoutY = 0;
+  private layoutW = 0;
+  private layoutH = 0;
+  // Draws the panel's glass and rim with real border-radius during morphs: Chromium clips
+  // backdrop-filter saturate()/brightness() to an unrounded rect under clip-path: inset(... round ...).
+  private surface: HTMLDivElement | null = null;
   private opening = false;
   private live = false;
   private done: (() => void) | null = null;
@@ -65,6 +74,8 @@ export class GlassMorph {
 
   /** Clears the morph's styles so the panel can be measured in its own place. The next open() picks up from where the shape was. */
   unstyle() {
+    this.surface?.remove();
+    this.surface = null;
     const style = this.element.style;
     style.removeProperty('clip-path');
     style.removeProperty('translate');
@@ -120,10 +131,60 @@ export class GlassMorph {
 
   private measure(): Shape {
     const rect = this.element.getBoundingClientRect();
-    this.zoom = rect.width / this.element.offsetWidth || 1;
-    const radius = (parseFloat(getComputedStyle(this.element).borderTopLeftRadius) || 0) * this.zoom;
+    const cs = getComputedStyle(this.element);
+    const cssWidth = cs.boxSizing === 'border-box' ? parseFloat(cs.width) : this.element.offsetWidth;
+    this.zoom = cssWidth > 0 ? rect.width / cssWidth : (rect.width / this.element.offsetWidth || 1);
+    const parent = this.element.offsetParent as HTMLElement | null;
+    if (parent) {
+      const parentBox = parent.getBoundingClientRect();
+      this.originX = parentBox.left + parent.clientLeft * this.zoom;
+      this.originY = parentBox.top + parent.clientTop * this.zoom;
+    } else {
+      this.originX = 0;
+      this.originY = 0;
+    }
+    this.layoutX = this.element.offsetLeft;
+    this.layoutY = this.element.offsetTop;
+    this.layoutW = this.element.offsetWidth;
+    this.layoutH = this.element.offsetHeight;
+    const radius = (parseFloat(cs.borderTopLeftRadius) || 0) * this.zoom;
     this.full = shapeOf(rect, radius);
     return this.full;
+  }
+
+  private syncLayout() {
+    if (
+      this.element.offsetLeft === this.layoutX
+      && this.element.offsetTop === this.layoutY
+      && this.element.offsetWidth === this.layoutW
+      && this.element.offsetHeight === this.layoutH
+    ) return;
+    const style = this.element.style;
+    const translate = style.translate;
+    const scale = style.scale;
+    style.removeProperty('translate');
+    style.removeProperty('scale');
+    this.measure();
+    style.translate = translate;
+    style.scale = scale;
+  }
+
+  private prepareSurface() {
+    if (this.surface?.isConnected) return;
+    const cs = getComputedStyle(this.element);
+    const surface = this.surface ?? document.createElement('div');
+    surface.className = 'll-morph-surface';
+    surface.setAttribute('aria-hidden', 'true');
+    const filter = cs.backdropFilter.replace(/url\([^)]*\)/g, '').trim();
+    surface.style.position = this.element.offsetParent ? 'absolute' : 'fixed';
+    surface.style.zIndex = cs.zIndex;
+    surface.style.backgroundColor = cs.backgroundColor;
+    surface.style.backgroundImage = cs.backgroundImage;
+    surface.style.boxShadow = cs.boxShadow;
+    surface.style.backdropFilter = filter || 'none';
+    surface.style.setProperty('-webkit-backdrop-filter', filter || 'none');
+    this.element.before(surface);
+    this.surface = surface;
   }
 
   // Without a visible control to grow from, the panel forms in place from slightly smaller.
@@ -141,6 +202,7 @@ export class GlassMorph {
   }
 
   private start() {
+    this.prepareSurface();
     this.live = true;
     this.element.classList.add('ll-morphing');
     this.render();
@@ -150,6 +212,7 @@ export class GlassMorph {
   private tick = (now: number) => {
     const dt = this.last ? Math.min((now - this.last) / 1000, 0.25) : 1 / 60;
     this.last = now;
+    this.syncLayout();
     if (this.step(dt)) {
       this.render();
       this.frame = requestAnimationFrame(this.tick);
@@ -214,6 +277,16 @@ export class GlassMorph {
     style.translate = `${dx.toFixed(2)}px ${dy.toFixed(2)}px`;
     style.scale = sx > 1 || sy > 1 ? `${sx.toFixed(4)} ${sy.toFixed(4)}` : '';
     style.opacity = presence.toFixed(3);
+    if (this.surface) {
+      const surfaceStyle = this.surface.style;
+      const surfaceRadius = Math.min(anchor.radius + (full.radius - anchor.radius) * t, height / 2, width / 2) / z;
+      surfaceStyle.left = `${((this.x.value - width / 2 - this.originX) / z).toFixed(2)}px`;
+      surfaceStyle.top = `${((this.y.value - height / 2 - this.originY) / z).toFixed(2)}px`;
+      surfaceStyle.width = `${(width / z).toFixed(2)}px`;
+      surfaceStyle.height = `${(height / z).toFixed(2)}px`;
+      surfaceStyle.borderRadius = `${surfaceRadius.toFixed(2)}px`;
+      surfaceStyle.opacity = presence.toFixed(3);
+    }
     // The content is laid out at full size and trails the shape a little as it travels.
     style.setProperty('--ll-morph-x', `${(-0.4 * dx / sx).toFixed(2)}px`);
     style.setProperty('--ll-morph-y', `${(-0.4 * dy / sy).toFixed(2)}px`);

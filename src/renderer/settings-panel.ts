@@ -149,6 +149,14 @@ function lyricsFileRows(actions: SettingsActions): HTMLElement[] {
     : `${count} ${count === 1 ? 'song uses' : 'songs use'} a lyrics file of yours instead of searching.`;
   let spotifyId = playingSpotifyId();
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+  const initialCount = lyricsFiles.count();
+  const initialHasFile = lyricsFiles.has(spotifyId);
+  add.textContent = initialHasFile ? 'Remove' : 'Add file';
+  add.disabled = !spotifyId;
+  song.note.textContent = !spotifyId ? 'Play a song to add a lyrics file for it.'
+    : initialHasFile ? 'Using your lyrics file. Remove it to go back to the lyrics Liquid Lyrics finds.' : intro;
+  remove.disabled = initialCount === 0;
+  all.note.textContent = describe(initialCount);
 
   async function show(message?: string) {
     spotifyId = playingSpotifyId();

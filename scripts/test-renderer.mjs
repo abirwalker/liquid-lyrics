@@ -194,9 +194,11 @@ try {
     const menu = document.querySelector('.ll-track-menu'), view = document.getElementById('liquid-lyrics-overlay').getBoundingClientRect();
     const b = button.getBoundingClientRect(), m = menu.getBoundingClientRect();
     const top = document.elementFromPoint(m.left + m.width / 2, m.top + 12);
+    const activeCs = document.activeElement ? getComputedStyle(document.activeElement) : null;
+    const focusClean = !activeCs || activeCs.outlineStyle === 'none' || activeCs.outlineColor === 'rgba(255, 255, 255, 0.45)';
     const result = { inPanel, open: !menu.hidden, below: m.top >= b.bottom, above: m.bottom <= b.top,
       onTop: menu.contains(top), byTitle: Math.abs(b.right - document.querySelector('.ll-track-cover').getBoundingClientRect().right) < 1,
-      inside: m.left >= view.left && m.right <= view.right && m.top >= view.top && m.bottom <= view.bottom };
+      inside: m.left >= view.left && m.right <= view.right && m.top >= view.top && m.bottom <= view.bottom, focusClean };
     button.click();
     Spicetify.Player.data = saved;
     return result;
@@ -208,8 +210,8 @@ try {
   await until(`!document.getElementById('liquid-lyrics-overlay').classList.contains('ll-pointer-active')`);
   assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-main-actions')).pointerEvents`), 'none',
     'the main-view menu button hides again once the pointer rests');
-  assert.ok(!firstMenu.inPanel && firstMenu.open && firstMenu.below && firstMenu.inside && firstMenu.onTop,
-    `main-view menu drops down from the corner before the button ever moves: ${JSON.stringify(firstMenu)}`);
+  assert.ok(!firstMenu.inPanel && firstMenu.open && firstMenu.below && firstMenu.inside && firstMenu.onTop && firstMenu.focusClean,
+    `main-view menu drops down from the corner without black focus ring before the button ever moves: ${JSON.stringify(firstMenu)}`);
   const reports = [];
   for (const width of [400, 700, 1100, 1700]) {
     await command('Emulation.setDeviceMetricsOverride', { width: width + 48, height: 964, deviceScaleFactor: 1, mobile: false });
@@ -1265,10 +1267,10 @@ try {
   await evaluate(`Spicetify.Player.toggleHeart = window.__syncToggle; delete window.__syncToggle;`);
   const menuGap = `(()=>{const m=document.querySelector('.ll-track-menu').getBoundingClientRect(),b=document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').getBoundingClientRect();return Math.hypot(m.left+m.width/2-b.left-b.width/2,m.top+m.height/2-b.top-b.height/2);})()`;
   const menuSettled = `(()=>{const m=document.querySelector('.ll-track-menu');return !m.classList.contains('ll-morphing')&&m.style.clipPath===''&&m.style.translate==='';})()`;
-  const menuForming = await evaluate(`(()=>{fixture.setLiquidGlassOn(true);document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();const m=document.querySelector('.ll-track-menu');return{morphing:m.classList.contains('ll-morphing'),opacity:Number(m.style.opacity),gap:${menuGap}};})()`);
-  assert.ok(menuForming.morphing && menuForming.opacity === 1 && menuForming.gap < 2, `the menu starts as solid glass on its button: ${JSON.stringify(menuForming)}`);
+  const menuForming = await evaluate(`(()=>{fixture.setLiquidGlassOn(true);document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();const m=document.querySelector('.ll-track-menu'),surf=m.previousElementSibling;return{morphing:m.classList.contains('ll-morphing'),opacity:Number(m.style.opacity),gap:${menuGap},hasSurface:!!surf?.classList.contains('ll-morph-surface'),surfaceFilter:surf?getComputedStyle(surf).backdropFilter:'',menuFilter:getComputedStyle(m).backdropFilter};})()`);
+  assert.ok(menuForming.morphing && menuForming.opacity === 1 && menuForming.gap < 2 && menuForming.hasSurface && menuForming.surfaceFilter !== 'none' && menuForming.menuFilter === 'none', `the menu starts as solid glass on its morph surface on its button: ${JSON.stringify(menuForming)}`);
   await until(menuSettled);
-  assert.ok(await evaluate(menuSettled), 'the grown menu settles exactly in its place');
+  assert.ok(await evaluate(`${menuSettled} && !document.querySelector('.ll-morph-surface')`), 'the grown menu settles exactly in its place and removes its morph surface');
   assert.equal(await evaluate(`document.activeElement.textContent`),'Save to Liked Songs','menu focuses first action');
   const menuRow=await evaluate(`(()=>{const e=document.activeElement,s=getComputedStyle(e);return{height:e.getBoundingClientRect().height,padding:parseFloat(s.paddingLeft),align:s.textAlign};})()`);
   assert.ok(menuRow.height>=40&&menuRow.padding>=12,'track menu keeps readable row padding outside transport button styles');
@@ -1731,9 +1733,12 @@ try {
   await wait(400); await until(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`);
   assert.equal(await evaluate(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`),true,'real browser fullscreen enters on user activation');
   // Full screen draws only the full-screen element, so a sheet outside it would stay hidden.
-  const settingsForming = await evaluate(`(()=>{fixture.setLiquidGlassOn(true);const c=document.querySelector('.ll-fullscreen-exit');c.focus();fixture.openSettings();const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect(),b=c.getBoundingClientRect();return{morphing:s.classList.contains('ll-morphing'),gap:Math.hypot(r.left+r.width/2-b.left-b.width/2,r.top+r.height/2-b.top-b.height/2),sheet:[r.left,r.top,r.width,r.height].map(Math.round),control:[b.left,b.top,b.width,b.height].map(Math.round)};})()`);
+  const settingsForming = await evaluate(`(()=>{fixture.setLiquidGlassOn(true);const c=document.querySelector('.ll-fullscreen-exit');c.focus();fixture.openSettings();const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect(),b=c.getBoundingClientRect();return{morphing:s.classList.contains('ll-morphing'),gap:Math.hypot(r.left+r.width/2-b.left-b.width/2,r.top+r.height/2-b.top-b.height/2),offsetTop:s.offsetTop,sheet:[r.left,r.top,r.width,r.height].map(Math.round),control:[b.left,b.top,b.width,b.height].map(Math.round)};})()`);
   assert.ok(settingsForming.morphing && settingsForming.gap < 2, `settings grow out of the control that opened them: ${JSON.stringify(settingsForming)}`);
   await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
+  const settingsSettled = await evaluate(`(()=>{const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect();return{offsetTop:s.offsetTop,centerGap:Math.abs(r.top+r.height/2-innerHeight/2),hasSurface:!!document.querySelector('.ll-morph-surface')};})()`);
+  assert.ok(settingsSettled.offsetTop === settingsForming.offsetTop && settingsSettled.centerGap < 2 && !settingsSettled.hasSurface,
+    `settings stay centered with zero vertical shift after opening: ${JSON.stringify({ settingsForming, settingsSettled })}`);
   assert.equal(await evaluate("document.fullscreenElement.contains(document.querySelector('.ll-settings-backdrop'))"),true,'settings open on top of full screen');
   await evaluate('document.exitFullscreen()');
   await wait(200); await until(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`);
