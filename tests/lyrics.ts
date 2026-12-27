@@ -350,6 +350,56 @@ export async function runBoundaryChecks() {
     appleRoman.lines[0].segments.map(segment => segment.roman).join() === 'kimi,no,sen' && validLyrics(appleRoman),
     "Apple romanization is read per line and per word, matched by each word's start time");
   check(romanTtml('amll')?.lines[0].roman === undefined, 'Romanization is read from Apple files only');
+  const biniRoman = (original: string, reading: string, lang = 'en') => fromTTML('binilyrics',
+    `<tt xmlns:lrc="http://lrc.red/lyric-ttml-internal" ${lang ? `xml:lang="${lang}"` : ''} lrc:timing="${original.includes('<span') ? 'Word' : 'Line'}">` +
+    `<head><transliteration xml:lang="ko-Latn"><text for="L1">${reading}</text></transliteration></head>` +
+    `<body><div><p begin="1" end="4" lrc:key="L1">${original}</p></div></body></tt>`);
+  const repeated = biniRoman('Blue sky (sky)', 'Blue sky (sky)');
+  check(repeated !== null && repeated.romanization === undefined && repeated.lines[0].roman === undefined,
+    'A redundant ko-Latn layer on an English line adds no romanization credit');
+  const backing = convertToAmllLines(repeated, { position: 'below', swap: false });
+  check(backing.length === 2 && backing[0].words[0].word === 'Blue sky' && backing[1].isBG &&
+    backing[1].words[0].word === 'sky' && backing.every(line => !line.romanLyric),
+    'Duplicate detection precedes the split into lead and backing vocals');
+  const regionalEnglish = biniRoman('Night, sky!', 'NIGHT  sky', 'en-US');
+  check(regionalEnglish !== null && regionalEnglish.romanization === undefined &&
+    biniRoman('Café', 'Cafe')?.lines[0].roman === 'Cafe',
+    'Case, punctuation and spacing can differ, but accents can carry a distinct reading');
+  const syllables = '<span begin="1" end="2">Sun</span><span begin="2" end="3">rise</span>';
+  const timedCopy = biniRoman(syllables, syllables);
+  const timedWords = convertToAmllLines(timedCopy, { position: 'below', swap: true })[0].words;
+  check(timedCopy?.lines[0].timing === 'word' && timedCopy.romanization === undefined &&
+    timedWords.every(word => word.romanWord === undefined) &&
+    timedWords.map(word => `${word.word}:${word.startTime}-${word.endTime}`).join() === 'Sun:1000-2000,rise:2000-3000',
+    'Duplicated syllable annotations disappear without merging or retiming the words');
+  const bilingual = biniRoman(`${syllables} <span begin="3" end="4">달</span>`,
+    `${syllables} <span begin="3" end="4">dal</span>`);
+  const bilingualWords = convertToAmllLines(bilingual, { position: 'below', swap: false })[0].words;
+  check(bilingual?.romanization === 'apple' && bilingual.lines[0].roman === 'Sunrise dal' &&
+    bilingualWords.filter(word => word.romanWord !== undefined).map(word => word.romanWord).join() === 'Sun,rise,dal',
+    'An English tag on mixed lyrics keeps the complete timed reading');
+  check(biniRoman('Hola', 'Hola', 'es')?.romanization === 'apple' &&
+    biniRoman('Sky', 'Sky', '')?.romanization === 'apple' &&
+    biniRoman('Sky 달', 'Sky 달')?.romanization === 'apple',
+    'Non-English, untagged and mixed-script songs keep their annotations even when the text matches');
+  check(biniRoman(syllables, syllables.replace('Sun</span>', 'Su</span>').replace('rise', 'nrise'))?.romanization === 'apple',
+    'Different timed syllables survive even if the joined line matches');
+  const mixedSong = fromTTML('binilyrics', '<tt xml:lang="en" xmlns:lrc="http://lrc.red/lyric-ttml-internal" lrc:timing="Line">' +
+    '<head><transliteration xml:lang="ko-Latn"><text for="A">Blue sky</text><text for="B">dal</text></transliteration></head>' +
+    '<body><div><p begin="1" end="2" lrc:key="A">Blue sky</p><p begin="2" end="3" lrc:key="B">달</p></div></body></tt>');
+  check(mixedSong?.lines.map(line => line.roman).join() === 'Blue sky,dal',
+    'A later Korean line protects the entire song, including earlier English readings');
+  const englishHook = '<span begin="2" end="3">Blue</span> <span begin="3" end="4">sky</span>';
+  const mixedHook = fromTTML('binilyrics', '<tt xml:lang="ko" xmlns:lrc="http://lrc.red/lyric-ttml-internal" lrc:timing="Word">' +
+    '<head><transliteration xml:lang="ko-Latn"><text for="A"><span begin="1" end="2">dal</span></text>' +
+    `<text for="B">${englishHook}</text><text for="C"><span begin="4" end="5">byeol</span></text></transliteration></head>` +
+    '<body><div><p begin="1" end="2" lrc:key="A"><span begin="1" end="2">달</span></p>' +
+    `<p begin="2" end="4" lrc:key="B">${englishHook}</p>` +
+    '<p begin="4" end="5" lrc:key="C"><span begin="4" end="5">별</span></p></div></body></tt>');
+  const hookView = convertToAmllLines(mixedHook, { position: 'below', swap: false });
+  check(hookView.flatMap(line => line.words).filter(word => word.romanWord)
+    .map(word => `${word.romanWord}@${word.startTime}`).join() === 'dal@1000,Blue@2000,sky@3000,byeol@4000',
+    'An English hook between Korean lines retains each word in the synchronized second row');
   check(fromTTML('amll', '<tt xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><p begin="0" end="2"><span begin="0" end="2">Sung</span>' +
     '<span ttm:role="x-bg"><span begin="1" end="2">(Echo)</span><span ttm:role="x-translation" xml:lang="zh-CN">回声</span></span>' +
     '<span ttm:role="x-translation" xml:lang="zh-CN">译文</span><span ttm:role="x-roman">roman</span></p></tt>')?.lines[0].text === 'Sung(Echo)',
@@ -489,6 +539,14 @@ export async function runBoundaryChecks() {
       'Persistent storage writes the Bini matching policy');
     check((await new LyricsCache().get(freshQuery)).hit,
       'New Bini results remain usable after reopening the persistent cache');
+    const duplicateQuery = { song: 'Duplicate reading', artist: 'Artist' };
+    const oldReading: Lyrics = { ...repeated!, romanization: 'apple',
+      lines: repeated!.lines.map(line => ({ ...line, roman: line.text })) };
+    await freshBiniCache.set(duplicateQuery, oldReading);
+    const cachedReading = await fetchLyrics(duplicateQuery, undefined, freshBiniCache);
+    check(cachedReading?.cached === true && cachedReading.romanization === undefined &&
+      cachedReading.lines[0].roman === undefined && oldReading.lines[0].roman === 'Blue sky (sky)',
+      'Old Bini cache hits drop duplicate readings without refetching or mutating the stored result');
     const otherQuery = { song: 'Unrelated cached song', artist: 'Artist' };
     await persistentCache.set({ ...legacyEntry, key: getCacheKeys(otherQuery)[0],
       result: { ...legacyEntry.result!, source: 'lyricsplus' } });

@@ -1,5 +1,5 @@
 import type { LyricsLine as Line, LyricsSegment as Segment, LyricsResult } from '../types/types';
-import { isValidResult, normalizeCollapsedTiming, getSongwriters } from '../types/types';
+import { isValidResult, normalizeCollapsedTiming, getSongwriters, stripRomanization } from '../types/types';
 
 function time(value: string | null): number | null {
   if (value === null) return null;
@@ -124,6 +124,26 @@ function supportsAmllTiming(body: Element | undefined, bodyDuration: number | nu
   return true;
 }
 
+function readingKey(text: string): string {
+  return text.normalize('NFC').toLowerCase().replace(/[\s\p{P}]/gu, '');
+}
+
+// Some TTML files copy the sung text into a Latin transliteration, including
+// parenthesized vocals that the renderer later separates from the lead.
+export function removeDuplicateEnglishReadings(result: LyricsResult): LyricsResult {
+  if (result.romanization !== 'apple' || !/^en(?:-|$)/i.test(result.lang ?? '')) return result;
+  // An English language tag can cover a multilingual song. Keep the entire
+  // layer if any line uses another script or supplies a distinct reading.
+  for (const line of result.lines) {
+    if (/(?!\p{Script=Latin})\p{L}/u.test(line.text)) return result;
+    if (line.roman && readingKey(line.roman) !== readingKey(line.text)) return result;
+    for (const segment of line.segments) {
+      if (segment.roman && readingKey(segment.roman) !== readingKey(segment.text)) return result;
+    }
+  }
+  return stripRomanization(result);
+}
+
 export function fromTTML(source: string, input: unknown, durationMs?: number): LyricsResult | null {
   if (typeof input !== 'string' || /<!DOCTYPE/i.test(input)) return null;
   try {
@@ -220,7 +240,7 @@ export function fromTTML(source: string, input: unknown, durationMs?: number): L
       ...(songwriters.length ? { songwriters } : {}),
       ...(lang ? { lang } : {}),
       ...(lines.some(line => line.roman) ? { romanization: 'apple' as const } : {}) };
-    return isValidResult(result) ? normalizeCollapsedTiming(result) : null;
+    return isValidResult(result) ? removeDuplicateEnglishReadings(normalizeCollapsedTiming(result)) : null;
   } catch { return null; }
 }
 
