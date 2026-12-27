@@ -1,0 +1,84 @@
+import { LYRICS_FILE_EXTENSIONS, LYRICS_FILE_FORMAT_NAMES, MAX_LYRICS_FILE_BYTES, parseLyricsFile } from '../lyrics/file-formats';
+import { setMarkedInstrumental } from '../storage/instrumental-marks';
+import { lyricsFiles, type LyricsFileStore } from '../storage/lyrics-files';
+import type { LyricsResult } from '../types/types';
+
+export interface LyricsFileOutcome {
+  ok: boolean;
+  message: string;
+}
+
+const READABLE = 'Liquid Lyrics reads TTML, LRC, SRT, WebVTT, YRC, QRC, LYS and plain text files.';
+
+function timingName(result: LyricsResult): string {
+  if (result.lines.some(line => line.timing === 'word')) return 'word by word';
+  if (result.lines.some(line => line.timing === 'line')) return 'line by line';
+  return 'without timing';
+}
+
+/** Opens the system file picker; resolves to null when the user closes it without a file. */
+export function pickLyricsFile(): Promise<File | null> {
+  return new Promise(resolve => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = LYRICS_FILE_EXTENSIONS.join(',');
+    input.hidden = true;
+    const done = (file: File | null) => {
+      input.remove();
+      resolve(file);
+    };
+    input.addEventListener('change', () => done(input.files?.[0] ?? null), { once: true });
+    input.addEventListener('cancel', () => done(null), { once: true });
+    document.body.append(input);
+    input.click();
+  });
+}
+
+/** Reads a lyrics file and saves it for one song, replacing any file that song had. */
+export async function importLyricsFile(
+  file: File,
+  spotifyId: string,
+  durationMs?: number,
+  store: LyricsFileStore = lyricsFiles,
+): Promise<LyricsFileOutcome> {
+  if (file.size > MAX_LYRICS_FILE_BYTES) {
+    return { ok: false, message: `${file.name} is too big for a lyrics file. ${READABLE}` };
+  }
+  let text: string;
+  try {
+    text = await file.text();
+  } catch {
+    return { ok: false, message: `Couldn't open ${file.name}. Try saving it again.` };
+  }
+  return saveLyrics(file.name, file.name, text, spotifyId, durationMs, store);
+}
+
+/** Saves lyrics pasted as text for one song, the same way as a file. */
+export async function importPastedLyrics(
+  text: string,
+  spotifyId: string,
+  durationMs?: number,
+  store: LyricsFileStore = lyricsFiles,
+): Promise<LyricsFileOutcome> {
+  if (new Blob([text]).size > MAX_LYRICS_FILE_BYTES) {
+    return { ok: false, message: `The pasted text is too long for lyrics. ${READABLE}` };
+  }
+  return saveLyrics('Pasted lyrics', 'the pasted text', text, spotifyId, durationMs, store);
+}
+
+async function saveLyrics(
+  name: string,
+  label: string,
+  text: string,
+  spotifyId: string,
+  durationMs: number | undefined,
+  store: LyricsFileStore,
+): Promise<LyricsFileOutcome> {
+  const parsed = parseLyricsFile(name, text, durationMs);
+  if (!parsed) return { ok: false, message: `Couldn't find lyrics in ${label}. ${READABLE}` };
+  const saved = await store.set({ spotifyId, name, format: parsed.format, result: parsed.result, savedAt: Date.now() });
+  if (!saved) return { ok: false, message: "Couldn't save the lyrics. Spotify may be out of storage space." };
+  // A file means the song has lyrics after all, so a mark would only hide it later.
+  setMarkedInstrumental(spotifyId, false);
+  return { ok: true, message: `Using ${label} for this song (${LYRICS_FILE_FORMAT_NAMES[parsed.format]}, ${timingName(parsed.result)}).` };
+}

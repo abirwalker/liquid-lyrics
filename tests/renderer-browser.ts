@@ -57,6 +57,7 @@ const view = new LyricsView({ onClose: () => view.unmount(), onVisibilityChange:
 let removeNotes: (() => void) | null = null;
 function openFixtureSettings(from?: Origin) {
   openSettings({ version: '1.0.0', reloadLyrics: () => {}, applyRomanization: () => view.refreshRomanization(),
+    addLyricsFile: async () => null,
     showWhatsNew: notesFrom => { removeNotes?.(); removeNotes = showUpdateNotice('1.0.0', ['A change'], undefined, notesFrom); } }, from);
 }
 const texts = [

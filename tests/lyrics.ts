@@ -23,6 +23,7 @@ import { enableLLDebug, isDebugLogging } from '../src/utils/logger';
 import { runBudgetChecks } from './request-budget';
 import { runCreditChecks } from './credits';
 import { runGlassThumbChecks } from './glass-thumb';
+import { runLyricsFileChecks } from './lyrics-files';
 import { runSharedLyricsStateChecks } from './shared-lyrics-state';
 import wakeCatalog from './wake-me-up-catalog.json';
 
@@ -2331,5 +2332,6 @@ export async function runBoundaryChecks() {
   checks += (await runCreditChecks()).checks;
   checks += runGlassThumbChecks().checks;
   checks += (await runSharedLyricsStateChecks()).checks;
+  checks += (await runLyricsFileChecks()).checks;
   return { checks };
 }
