@@ -198,6 +198,7 @@ export function fullscreenGlass(
   }));
 
   let renderer: WebGLRenderer | undefined;
+  let failed = false;
   let captured = false;
   let active = false;
   let raf = 0;
@@ -318,7 +319,7 @@ export function fullscreenGlass(
   }
 
   function ensureRenderer(): WebGLRenderer | undefined {
-    if (renderer || reducedTransparency.matches) return renderer;
+    if (renderer || failed || reducedTransparency.matches) return renderer;
     try {
       renderer = new WebGLRenderer(canvas, true);
       if (amllCanvas.parentElement === container) amllCanvas.after(canvas);
@@ -331,6 +332,7 @@ export function fullscreenGlass(
       }
       return renderer;
     } catch (error) {
+      failed = true;
       hide();
       logger.warn('[Liquid Lyrics] Fullscreen WebGL2 glass unavailable:', error);
       return undefined;
@@ -495,6 +497,7 @@ export function fullscreenGlass(
         renderer.render(null, ui.paint, { ppp });
         if (canvas.style.display !== 'block') canvas.style.display = 'block';
       } catch (error) {
+        if (!canvas.getContext('webgl2')?.isContextLost()) failed = true;
         hide();
         logger.warn('[Liquid Lyrics] Fullscreen WebGL2 render failed:', error);
         return;
@@ -508,7 +511,7 @@ export function fullscreenGlass(
   }
 
   const sample = (force = false) => {
-    if (reducedTransparency.matches || amllCanvas.dataset.ready !== 'true' || !amllCanvas.width || !amllCanvas.height) {
+    if (failed || reducedTransparency.matches || amllCanvas.dataset.ready !== 'true' || !amllCanvas.width || !amllCanvas.height) {
       return;
     }
     const now = performance.now();
@@ -519,6 +522,9 @@ export function fullscreenGlass(
       sourceBox = amllCanvas.getBoundingClientRect();
     }
     if (!hostBox.width || !hostBox.height || !sourceBox.width || !sourceBox.height) return;
+    // Initialize WebGL2 before sampling so a failed init latches without blurring/copying on every redraw.
+    const gl = ensureRenderer();
+    if (!gl) return;
     layoutDirty = false;
     lastSampleAt = now;
 
@@ -556,12 +562,11 @@ export function fullscreenGlass(
       ctx.drawImage(amllCanvas, dx, dy, dw, dh);
     }
 
-    const gl = ensureRenderer();
-    if (!gl) return;
     try {
       gl.capture(backdrop);
       captured = true;
     } catch (error) {
+      if (!canvas.getContext('webgl2')?.isContextLost()) failed = true;
       hide();
       logger.warn('[Liquid Lyrics] Fullscreen backdrop capture failed:', error);
       return;
@@ -572,6 +577,7 @@ export function fullscreenGlass(
 
   // Refresh the backdrop without unpausing AMLL when playback is paused.
   const refresh = () => {
+    if (failed) return;
     layoutDirty = true;
     if (reducedTransparency.matches) {
       hide();

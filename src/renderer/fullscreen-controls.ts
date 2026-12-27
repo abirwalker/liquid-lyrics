@@ -69,6 +69,8 @@ function time(ms: number) {
 // pointer move of a high refresh rate display it can make frames late, so a drag sends at most
 // 60 calls a second. It is driven by input events, so nothing runs while the slider is untouched.
 const VOLUME_SEND_MS = 1000 / 60;
+// Native ::-webkit-slider-thumb width at full-screen scale 1 (matches fullscreen.css and rest.width).
+const VOLUME_KNOB_WIDTH = 14;
 
 export class FullscreenControls {
   readonly trackActions = new TrackActions();
@@ -103,7 +105,7 @@ export class FullscreenControls {
   private readonly press: GlassPress;
   private readonly stopExperiment: () => void;
   // Keep exact v1.5.0 14x8 resting pill flush with both track ends; lifts into a 26x18 glass lens.
-  private readonly volumeThumb = new GlassThumb(this.volumeRange, { rest: { width: 14, height: 8 }, lifted: { width: 26, height: 18 }, knob: true }, isLiquidGlassOn());
+  private readonly volumeThumb = new GlassThumb(this.volumeRange, { rest: { width: VOLUME_KNOB_WIDTH, height: 8 }, lifted: { width: 26, height: 18 }, knob: true }, isLiquidGlassOn());
   // The seek bar has no knob; the lens grows out of the end of the played part while it is held.
   private readonly seekThumb = new GlassThumb(this.seek, { rest: { width: 10, height: 6 }, lifted: { width: 32, height: 20 }, knob: false }, isLiquidGlassOn());
   private readonly releaseSeekThumb = (event: PointerEvent) => {
@@ -122,6 +124,7 @@ export class FullscreenControls {
   private overlay: HTMLElement | null = null;
   private background: MeshGradientRenderer | null = null;
   private disposeFullscreenGlass?: () => void;
+  private fullscreenGlassActive = false;
   private glassTargets: HTMLElement[] = [];
   private thumbBackdrop: ThumbBackdrop | null = null;
   private thumbGlasses: ThumbGlass[] = [];
@@ -249,12 +252,14 @@ export class FullscreenControls {
       if (event.button !== 0 || !event.isPrimary || this.volumePointerId !== null) return;
       if (event.target !== this.volumeRange && event.target !== this.volume) return;
       const track = this.volumeRange.getBoundingClientRect();
-      const knob = this.volumeThumb.element.getBoundingClientRect();
+      const { inset, span, nativeWidth } = this.volumeGeometry(track);
       // During a quick second click the spring may still be near the old volume.
-      const inset = this.volumeThumb.travelInset();
-      const span = Math.max(1, track.width - inset * 2);
       const offset = event.clientX - (track.left + inset + Number(this.volumeRange.value) * span);
-      const grabbed = Math.abs(offset) <= knob.width / 2 && event.clientX >= knob.left && event.clientX <= knob.right;
+      const knob = this.volumeThumb.element.getBoundingClientRect();
+      // With Liquid Glass off the custom thumb is hidden, so match the scaled native 14px knob.
+      const grabbed = knob.width > 0
+        ? Math.abs(offset) <= knob.width / 2 && event.clientX >= knob.left && event.clientX <= knob.right
+        : Math.abs(offset) <= nativeWidth / 2;
       if (!grabbed && (event.clientX < track.left || event.clientX > track.right)) return;
       event.preventDefault();
       clearTimeout(this.volumeCollapseTimer);
@@ -344,6 +349,9 @@ export class FullscreenControls {
       getBackdrop: () => this.thumbBackdrop,
       fillAlpha: 0.78,
       onFallback: () => this.glass.setSuspended([this.seekThumb.element], false),
+      onRestore: () => {
+        if (this.fullscreenGlassActive) this.glass.setSuspended([this.seekThumb.element], true);
+      },
     });
     const volumeGlass = new ThumbGlass({
       host: this.volume,
@@ -353,11 +361,15 @@ export class FullscreenControls {
       fillAlpha: 0.5,
       capsule: true,
       onFallback: () => this.glass.setSuspended([this.volumeThumb.element], false),
+      onRestore: () => {
+        if (this.fullscreenGlassActive) this.glass.setSuspended([this.volumeThumb.element], true);
+      },
     });
     this.thumbGlasses = [seekGlass, volumeGlass];
     this.disposeFullscreenGlass = fullscreenGlass(this.overlay, this.background, {
       buttons,
       onActiveChange: active => {
+        this.fullscreenGlassActive = active;
         const targets = [...buttonEls];
         if (!active || seekGlass.isAvailable) targets.push(this.seekThumb.element);
         if (!active || volumeGlass.isAvailable) targets.push(this.volumeThumb.element);
@@ -377,6 +389,7 @@ export class FullscreenControls {
   private disposeGlassLayers() {
     this.disposeFullscreenGlass?.();
     this.disposeFullscreenGlass = undefined;
+    this.fullscreenGlassActive = false;
     this.thumbBackdrop = null;
     for (const thumb of this.thumbGlasses.splice(0)) thumb.dispose();
     if (this.glassTargets.length) {
@@ -406,9 +419,17 @@ export class FullscreenControls {
     this.trackActions.dispose();
   }
 
+  private volumeGeometry(track: DOMRect) {
+    const scale = parseFloat(getComputedStyle(this.volumeRange).getPropertyValue('--ll-fullscreen-scale')) || 1;
+    const nativeWidth = Math.min(VOLUME_KNOB_WIDTH * scale, track.width);
+    const inset = this.volumeThumb.travelInset() || nativeWidth / 2;
+    const span = Math.max(1, track.width - inset * 2);
+    return { inset, span, nativeWidth };
+  }
+
   private moveVolumePointer(clientX: number, commit: boolean) {
     const bounds = this.volumeRange.getBoundingClientRect();
-    const inset = this.volumeThumb.travelInset();
+    const { inset } = this.volumeGeometry(bounds);
     const span = bounds.width - inset * 2;
     if (span <= 0) return;
     const x = clientX - this.volumeGrab;

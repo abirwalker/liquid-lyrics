@@ -53,15 +53,21 @@ function readMaterial(style: CSSStyleDeclaration, scale: number): Material {
 export class LiveGlass {
   private readonly webLenses = new Lenses();
   private readonly classicSvg = document.createElementNS(SVG_NS, 'svg');
-  private readonly classicLenses = new Map<string, string>();
+  private readonly classicLenses = new Map<string, { url: string; filter: SVGFilterElement }>();
+  private readonly boxes = new WeakMap<HTMLElement, ResizeObserverSize>();
   private readonly suspended = new Set<HTMLElement>();
   private readonly resize = new ResizeObserver(entries => {
     for (const entry of entries) {
       const { target } = entry;
       if (!(target instanceof HTMLElement)) continue;
-      this.measureSurface(target, entry.borderBoxSize?.[0]);
+      const box = entry.borderBoxSize?.[0];
+      if (box && box.inlineSize > 0 && box.blockSize > 0) this.boxes.set(target, box);
+      else this.boxes.delete(target);
     }
+    this.scheduleSync();
   });
+  private syncQueued = false;
+  private disposed = false;
   private frame = 0;
   private pointerX = 0;
   private pointerY = 0;
@@ -81,18 +87,39 @@ export class LiveGlass {
     this.stopExperiment = onLiquidGlassChange(() => this.refresh());
   }
 
-  /** Re-measures connected surfaces (e.g. after toggling Liquid Glass mode). */
+  /** Re-measures every active surface and sweeps unused SVG lens filters. */
   refresh() {
+    if (this.disposed) return;
+    this.syncQueued = false;
+    this.syncLenses();
+  }
+
+  private scheduleSync() {
+    if (this.disposed || this.syncQueued) return;
+    this.syncQueued = true;
+    queueMicrotask(() => {
+      if (this.disposed || !this.syncQueued) return;
+      this.syncQueued = false;
+      this.syncLenses();
+    });
+  }
+
+  private syncLenses() {
     const on = isLiquidGlassOn();
+    const usedClassic = new Set<string>();
     for (const surface of this.surfaces) {
-      if (!surface.isConnected) continue;
-      this.measureSurface(surface);
+      if (!surface.isConnected) {
+        this.boxes.delete(surface);
+        continue;
+      }
+      this.measureSurface(surface, on, usedClassic);
     }
     if (on) {
       this.webLenses.sweep();
       this.clearClassic();
     } else {
       this.webLenses.dispose();
+      this.sweepClassic(usedClassic);
     }
   }
 
@@ -112,27 +139,41 @@ export class LiveGlass {
     }
   }
 
-  private measureSurface(target: HTMLElement, box?: ResizeObserverSize) {
-    // borderBoxSize ignores hover/press transforms and preserves fractional pixels so ceil never clips an edge.
-    const w = Math.ceil(box?.inlineSize || target.offsetWidth);
-    const h = Math.ceil(box?.blockSize || target.offsetHeight);
-    if (!w || !h) return;
+  private measureSurface(target: HTMLElement, liquidGlass: boolean, usedClassic: Set<string>) {
+    const offsetW = target.offsetWidth;
+    const offsetH = target.offsetHeight;
+    if (!offsetW || !offsetH) {
+      this.boxes.delete(target);
+      target.style.removeProperty('--ll-lens');
+      return;
+    }
+    // Prefer borderBoxSize when fresh to preserve fractional CSS pixels without reading transforms.
+    const box = this.boxes.get(target);
+    const freshBox = box && Math.abs(box.inlineSize - offsetW) <= 1 && Math.abs(box.blockSize - offsetH) <= 1 ? box : undefined;
+    const w = Math.ceil(freshBox?.inlineSize || offsetW);
+    const h = Math.ceil(freshBox?.blockSize || offsetH);
     const style = getComputedStyle(target);
     const radius = Math.min(parseFloat(style.borderTopLeftRadius) || 0, w / 2, h / 2);
     let url: string;
-    if (isLiquidGlassOn()) {
+    if (liquidGlass) {
       const minHalf = Math.min(w, h) / 2;
       const corner = radius >= minHalf * 0.98 ? Corner.CAPSULE : Corner.radius(Math.round(radius));
       const scale = parseFloat(style.getPropertyValue('--ll-glass-scale')) || 1;
       url = this.webLenses.lens(w, h, corner, readMaterial(style, scale));
     } else {
-      url = this.classicLens(w, h, radius);
+      url = this.classicLens(w, h, radius, usedClassic);
     }
-    if (url) target.style.setProperty('--ll-lens', url);
-    else target.style.removeProperty('--ll-lens');
+    if (url) {
+      if (target.style.getPropertyValue('--ll-lens') !== url) target.style.setProperty('--ll-lens', url);
+    } else {
+      target.style.removeProperty('--ll-lens');
+    }
   }
 
   dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.syncQueued = false;
     this.stopExperiment();
     cancelAnimationFrame(this.frame);
     this.resize.disconnect();
@@ -144,6 +185,15 @@ export class LiveGlass {
     for (const surface of this.surfaces) {
       for (const name of ['--ll-lens', '--ll-light-angle', '--ll-light', '--ll-px', '--ll-py']) surface.style.removeProperty(name);
     }
+  }
+
+  private sweepClassic(used: Set<string>) {
+    for (const [key, entry] of this.classicLenses) {
+      if (used.has(key)) continue;
+      entry.filter.remove();
+      this.classicLenses.delete(key);
+    }
+    if (!this.classicLenses.size) this.classicSvg.remove();
   }
 
   private clearClassic() {
@@ -208,12 +258,13 @@ export class LiveGlass {
   };
 
   // Classic v1.5.0 rounded-rectangle bevel lens used when Liquid Glass is off.
-  private classicLens(w: number, h: number, radius: number) {
+  private classicLens(w: number, h: number, radius: number, used: Set<string>) {
     if (w * h > MAX_LENS_AREA || Math.max(w, h) > MAX_LENS_SIDE) return '';
     const rRounded = Math.round(radius);
     const key = `c${w}x${h}r${rRounded}`;
+    used.add(key);
     const cached = this.classicLenses.get(key);
-    if (cached) return cached;
+    if (cached) return cached.url;
 
     const canvas = document.createElement('canvas');
     canvas.width = w;
@@ -251,9 +302,9 @@ export class LiveGlass {
     if (!this.classicSvg.isConnected) document.body.append(this.classicSvg);
     this.classicSvg.append(filter);
 
-    const value = `url(#${id})`;
-    this.classicLenses.set(key, value);
-    return value;
+    const url = `url(#${id})`;
+    this.classicLenses.set(key, { url, filter });
+    return url;
   }
 }
 

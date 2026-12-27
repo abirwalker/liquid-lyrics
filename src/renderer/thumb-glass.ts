@@ -15,8 +15,10 @@ export interface ThumbGlassOptions {
   fillAlpha: number;
   /** Draws a frosted capsule backing behind the slider bar (used by the top-right volume pill). */
   capsule?: boolean;
-  /** Called if WebGL2 fails permanently so CSS/SVG LiveGlass can resume for this thumb. */
+  /** Called if WebGL2 fails or loses context so CSS/SVG LiveGlass can resume for this thumb. */
   onFallback?: () => void;
+  /** Called after WebGL2 context restoration so CSS/SVG LiveGlass can suspend again. */
+  onRestore?: () => void;
 }
 
 const RUST_LIFTED_HEIGHT = 34.6;
@@ -35,6 +37,7 @@ export class ThumbGlass {
   private readonly fillAlpha: number;
   private readonly capsule: boolean;
   private readonly onFallback?: () => void;
+  private readonly onRestore?: () => void;
   private readonly canvas = document.createElement('canvas');
   private readonly backdrop = document.createElement('canvas');
   private readonly ctx: CanvasRenderingContext2D | null;
@@ -44,6 +47,7 @@ export class ThumbGlass {
   private renderer: WebGLRenderer | undefined;
   private pad = 0;
   private unavailable = false;
+  private contextLost = false;
   private disposed = false;
 
   constructor(options: ThumbGlassOptions) {
@@ -54,6 +58,7 @@ export class ThumbGlass {
     this.fillAlpha = options.fillAlpha;
     this.capsule = !!options.capsule;
     this.onFallback = options.onFallback;
+    this.onRestore = options.onRestore;
     this.ctx = this.backdrop.getContext('2d');
     this.canvas.className = 'll-thumb-glass';
     this.canvas.setAttribute('aria-hidden', 'true');
@@ -66,18 +71,19 @@ export class ThumbGlass {
     }
     this.thumb.onRender = state => this.draw(state);
     this.canvas.addEventListener('webglcontextlost', this.onContextLost);
+    this.canvas.addEventListener('webglcontextrestored', this.onContextRestored);
     this.track.addEventListener('transitionend', this.onTrackTransition);
     this.reducedTransparency.addEventListener('change', this.onTransparencyChange);
     this.trackResize.observe(this.track);
   }
 
   get isAvailable(): boolean {
-    return !this.unavailable && !this.disposed;
+    return !this.unavailable && !this.contextLost && !this.disposed;
   }
 
   /** Repaints when the AMLL backdrop or track bar geometry updates while the thumb is lifted. */
   refresh() {
-    if (this.disposed || this.unavailable || this.reducedTransparency.matches) return;
+    if (this.disposed || this.unavailable || this.contextLost || this.reducedTransparency.matches) return;
     const state = this.thumb.currentState();
     if (state && this.shouldRender(state)) this.draw(state);
   }
@@ -95,6 +101,7 @@ export class ThumbGlass {
     this.disposed = true;
     this.thumb.onRender = undefined;
     this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
+    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.track.removeEventListener('transitionend', this.onTrackTransition);
     this.reducedTransparency.removeEventListener('change', this.onTransparencyChange);
     this.trackResize.disconnect();
@@ -123,12 +130,16 @@ export class ThumbGlass {
 
   private ensureRenderer(): WebGLRenderer | undefined {
     if (this.renderer) return this.renderer;
-    if (this.unavailable || this.reducedTransparency.matches) return undefined;
+    if (this.unavailable || this.contextLost || this.reducedTransparency.matches) return undefined;
     try {
       this.renderer = new WebGLRenderer(this.canvas, true);
       if (!this.canvas.isConnected) this.host.append(this.canvas);
       return this.renderer;
     } catch (error) {
+      if (this.canvas.getContext('webgl2')?.isContextLost()) {
+        this.markContextLost();
+        return undefined;
+      }
       this.unavailable = true;
       this.hide();
       this.onFallback?.();
@@ -137,11 +148,27 @@ export class ThumbGlass {
     }
   }
 
+  private markContextLost() {
+    if (this.contextLost) return;
+    this.contextLost = true;
+    this.clearVisible();
+    this.renderer?.destroy();
+    this.renderer = undefined;
+    this.onFallback?.();
+  }
+
   private onContextLost = (event: Event) => {
     event.preventDefault();
-    this.unavailable = true;
-    this.hide();
-    this.onFallback?.();
+    this.markContextLost();
+  };
+
+  private onContextRestored = () => {
+    if (this.disposed) return;
+    this.contextLost = false;
+    this.renderer?.destroy();
+    this.renderer = undefined;
+    this.onRestore?.();
+    this.refresh();
   };
 
   private onTrackTransition = (event: TransitionEvent) => {
@@ -154,7 +181,7 @@ export class ThumbGlass {
   };
 
   private draw(state: ThumbRenderState) {
-    if (this.disposed || this.unavailable || this.reducedTransparency.matches || !this.ctx) {
+    if (this.disposed || this.unavailable || this.contextLost || this.reducedTransparency.matches || !this.ctx) {
       this.clearVisible();
       return;
     }
@@ -327,6 +354,10 @@ export class ThumbGlass {
       this.ui.paint.addGlass(glass);
       gl.render(this.backdrop, this.ui.paint, { ppp });
     } catch (error) {
+      if (this.canvas.getContext('webgl2')?.isContextLost()) {
+        this.markContextLost();
+        return;
+      }
       this.unavailable = true;
       this.hide();
       this.onFallback?.();

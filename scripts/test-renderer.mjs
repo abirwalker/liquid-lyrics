@@ -1396,8 +1396,83 @@ try {
   await until(`document.querySelector('.ll-fullscreen-repeat').getAttribute('aria-label') === 'Repeat one'`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-repeat').getAttribute('aria-label')`),'Repeat one','repeat-one label follows Spotify');
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-volume input').style.getPropertyValue('--ll-volume')`),'25%','volume fill follows Spotify');
+  const checkVolumeGrabs = async (mode, glassOn) => {
+    const geom = await evaluate(`(() => {
+      const e = document.querySelector('.ll-fullscreen-volume input'), r = e.getBoundingClientRect();
+      const scale = parseFloat(getComputedStyle(e).getPropertyValue('--ll-fullscreen-scale')) || 1;
+      const inset = Math.min((14 * scale) / 2, r.width / 2);
+      return { left: r.x + inset, width: r.width - inset * 2, y: r.y + r.height / 2, scale };
+    })()`);
+    const settleVolume = async target => {
+      await evaluate(`Spicetify.Player.setVolume(${target}); document.activeElement?.blur();`);
+      await until(`Math.abs(Number(document.querySelector('.ll-fullscreen-volume input').value) - ${target}) < .005 && !document.querySelector('.ll-volume-active')`);
+      if (glassOn) {
+        const expectedX = geom.left + geom.width * target;
+        await until(`(() => { const t = document.querySelector('.ll-fullscreen-volume .ll-glass-thumb'), b = t.getBoundingClientRect(); return t.style.getPropertyValue('--ll-thumb-lift') === '0.000' && Math.abs(b.left + b.width / 2 - ${expectedX}) < 1; })()`);
+      }
+    };
+    const clickAt = async x => {
+      const point = { x, y: geom.y, button: 'left', clickCount: 1 };
+      await command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+      await command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+      await evaluate(`document.activeElement?.blur();`);
+      await until(`!document.querySelector('.ll-volume-active')${glassOn ? ` && document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000'` : ''}`);
+    };
+    for (const [target, offsetPx] of [[0, 4], [0.25, -4], [1, -4]]) {
+      await settleVolume(target);
+      await clickAt(geom.left + geom.width * target + offsetPx * geom.scale);
+      assert.ok(Math.abs(await evaluate('fixtureVolume') - target) < .005,
+        `${mode}: off-center knob grab at ${Math.round(target * 100)}% keeps volume`);
+    }
+    await settleVolume(0);
+    const startX = geom.left + 4 * geom.scale;
+    await command('Input.dispatchMouseEvent', { type: 'mousePressed', x: startX, y: geom.y, button: 'left', clickCount: 1 });
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: startX + geom.width * .25, y: geom.y, button: 'left', buttons: 1 });
+    await command('Input.dispatchMouseEvent', { type: 'mouseReleased', x: startX + geom.width * .25, y: geom.y, button: 'left', clickCount: 1 });
+    assert.ok(Math.abs(await evaluate('fixtureVolume') - .25) < .015,
+      `${mode}: dragging from an off-center 0% grab uses native knob travel`);
+    await evaluate(`document.activeElement?.blur();`);
+    await until(`!document.querySelector('.ll-volume-active')${glassOn ? ` && document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000'` : ''}`);
+    await settleVolume(0);
+    await clickAt(geom.left + geom.width * .6);
+    assert.ok(Math.abs(await evaluate('fixtureVolume') - .6) < .015,
+      `${mode}: clicking the track jumps volume to the clicked point`);
+    await settleVolume(1);
+    await clickAt(geom.left + geom.width * .35);
+    assert.ok(Math.abs(await evaluate('fixtureVolume') - .35) < .015,
+      `${mode}: clicking back on the track from 100% jumps volume to the clicked point`);
+    await settleVolume(0.25);
+  };
+  await checkVolumeGrabs('classic', false);
   await evaluate(`fixture.setLiquidGlassOn(true)`);
   await until(`!document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').hidden`);
+  await until(`document.querySelector('.ll-fullscreen-exit').style.getPropertyValue('--ll-lens').includes('web-glass-lens-')`);
+  const resizeSweep = await evaluate(`(async () => {
+    const exit = document.querySelector('.ll-fullscreen-exit');
+    const vol = document.querySelector('.ll-fullscreen-volume');
+    const idOf = el => /url\\("?#([^")]+)/.exec(el.style.getPropertyValue('--ll-lens'))?.[1] ?? '';
+    const before = { exitId: idOf(exit), filters: document.querySelectorAll('filter[id^="web-glass-lens-"]').length };
+    const prevWidth = vol.style.width;
+    const counts = [];
+    for (const w of [152, 164, 176, 188, 200, 212, 224, 144]) {
+      vol.style.width = w + 'px';
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      counts.push(document.querySelectorAll('filter[id^="web-glass-lens-"]').length);
+    }
+    vol.style.width = prevWidth;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const exitAfter = idOf(exit), volAfter = idOf(vol);
+    return {
+      before,
+      maxFilters: Math.max(...counts),
+      afterFilters: document.querySelectorAll('filter[id^="web-glass-lens-"]').length,
+      exitKept: exitAfter === before.exitId && !!document.getElementById(exitAfter),
+      volValid: !!volAfter && !!document.getElementById(volAfter),
+    };
+  })()`);
+  assert.ok(resizeSweep.maxFilters <= resizeSweep.before.filters + 1 && resizeSweep.afterFilters <= resizeSweep.before.filters + 1 && resizeSweep.exitKept && resizeSweep.volValid,
+    `LiveGlass sweeps stale resize filters without dropping unchanged controls: ${JSON.stringify(resizeSweep)}`);
+  await checkVolumeGrabs('liquid-glass', true);
   const volumeRest = await evaluate(`(()=>{const e=document.querySelector('.ll-fullscreen-volume input'),r=e.getBoundingClientRect(),inset=parseFloat(e.style.getPropertyValue('--ll-thumb-inset'))||0,span=r.width-inset*2;return{x:r.x+inset+span*.25,y:r.y+r.height/2,height:r.height,capsuleHeight:e.parentElement.getBoundingClientRect().height};})()`);
   await command('Input.dispatchMouseEvent',{type:'mousePressed',x:volumeRest.x,y:volumeRest.y,button:'left',clickCount:1});
   await until(`document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height > ${volumeRest.height * 2}`);
@@ -1481,6 +1556,77 @@ try {
       'primary transport glyphs stay bare at rest without permanent glass orbs');
     assert.equal(await evaluate(`document.querySelector('.ll-track-like').hasAttribute('data-web-glass')`), false,
       'hidden buttons do not retain stale web-glass attributes');
+    // ThumbGlass falls back to LiveGlass on WebGL context loss and lazily resumes WebGL2 on restore.
+    await command('Input.dispatchMouseEvent',{type:'mousePressed',x:volumeRest.x,y:volumeRest.y,button:'left',clickCount:1});
+    await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').dataset.webGlassThumb === 'webgl2' && document.querySelector('.ll-fullscreen-volume .ll-thumb-glass')?.style.display === 'block'`);
+    const canLoseThumbContext = await evaluate(`(() => {
+      const c = document.querySelector('.ll-fullscreen-volume .ll-thumb-glass');
+      const ext = c?.getContext('webgl2')?.getExtension('WEBGL_lose_context');
+      if (!ext) return false;
+      window.__thumbLoseExt = ext;
+      ext.loseContext();
+      return true;
+    })()`);
+    assert.equal(canLoseThumbContext, true, 'volume thumb exposes WEBGL_lose_context in headless Chrome');
+    await until(`!document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').hasAttribute('data-web-glass-thumb') && document.querySelector('.ll-fullscreen-volume .ll-thumb-glass').style.display === 'none'`);
+    await evaluate(`document.dispatchEvent(new PointerEvent('pointermove', { clientX: ${volumeRest.x}, clientY: ${volumeRest.y} }))`);
+    await until(`Number(document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-light')) > .5`);
+    assert.ok(await evaluate(`getComputedStyle(document.querySelector('.ll-fullscreen-volume .ll-glass-thumb')).backdropFilter.includes('url(')`),
+      'CSS/SVG LiveGlass fallback stays active while thumb WebGL context is lost');
+    await evaluate(`window.__thumbLoseExt.restoreContext(); delete window.__thumbLoseExt;`);
+    await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').dataset.webGlassThumb === 'webgl2' && document.querySelector('.ll-fullscreen-volume .ll-thumb-glass').style.display === 'block' && document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-light') === ''`);
+    await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:volumeRest.x,y:volumeRest.y,button:'left',clickCount:1});
+    await evaluate(`document.activeElement?.blur(); document.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: null }));`);
+    await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000' && !document.querySelector('.ll-volume-active')`);
+  }
+  // A failed fullscreen WebGL2 init must latch before sampling, keep CSS/SVG fallback active, and retry on fresh mount.
+  try {
+    await evaluate(`(() => {
+      fixture.setLiquidGlassOn(false);
+      window.__origGetContext = HTMLCanvasElement.prototype.getContext;
+      window.__wgInitAttempts = 0;
+      HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+        if (type === 'webgl2' && !this.classList.contains('ll-background')) {
+          window.__wgInitAttempts++;
+          return null;
+        }
+        return window.__origGetContext.call(this, type, ...args);
+      };
+      fixture.setLiquidGlassOn(true);
+    })()`);
+    await until(`window.__wgInitAttempts >= 1`);
+    for (let i = 1; i <= 4; i++) {
+      await wait(80);
+      await evaluate(`fixture.view.background?.onRedraw?.(performance.now() + ${i * 100}, 16)`);
+    }
+    await wait(80);
+    const failedGlass = await evaluate(`(() => {
+      const exit = document.querySelector('.ll-fullscreen-exit');
+      const r = exit.getBoundingClientRect();
+      document.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+      return {
+        attempts: window.__wgInitAttempts,
+        active: document.querySelector('.ll-fullscreen')?.dataset.webglGlass ?? null,
+        tagged: document.querySelectorAll('.ll-fullscreen [data-web-glass]').length,
+        lens: getComputedStyle(exit).backdropFilter,
+      };
+    })()`);
+    await until(`Number(document.querySelector('.ll-fullscreen-exit').style.getPropertyValue('--ll-light')) > .9`);
+    assert.ok(failedGlass.attempts === 1 && failedGlass.active === null && failedGlass.tagged === 0 && failedGlass.lens.includes('url('),
+      `failed WebGL2 init latches after one attempt and keeps CSS/SVG fallback active: ${JSON.stringify(failedGlass)}`);
+  } finally {
+    await evaluate(`(() => {
+      if (window.__origGetContext) {
+        HTMLCanvasElement.prototype.getContext = window.__origGetContext;
+        delete window.__origGetContext;
+      }
+      delete window.__wgInitAttempts;
+      document.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: null }));
+    })()`);
+  }
+  await evaluate(`fixture.setLiquidGlassOn(false); fixture.setLiquidGlassOn(true);`);
+  if (hasTransportWebGL) {
+    await until(`document.querySelector('.ll-fullscreen')?.dataset.webglGlass === 'true' && document.querySelector('.ll-fullscreen-exit')?.dataset.webGlass === 'webgl2' && document.querySelector('${glassLayer}')?.style.display === 'block'`);
   }
   const pressState = `(()=>{const b=document.querySelector('.ll-fullscreen-next'),cs=getComputedStyle(b),s=b.style.scale.split(' ').map(Number),t=b.style.translate.split(' ').map(parseFloat),i=b.querySelector('svg').getBoundingClientRect();return{press:Number(b.style.getPropertyValue('--ll-press')),wgScale:parseFloat(cs.getPropertyValue('--web-glass-scale'))||1,wgX:parseFloat(cs.getPropertyValue('--web-glass-x'))||0,wgY:parseFloat(cs.getPropertyValue('--web-glass-y'))||0,sx:s[0]||1,sy:s[1]??s[0]??1,tx:t[0]||0,ty:t[1]||0,pressing:b.classList.contains('ll-pressing'),lens:cs.backdropFilter,layer:b.hasAttribute('data-web-glass') && document.querySelector('${glassLayer}')?.style.display === 'block',icon:i.width/i.height,iconX:i.x+i.width/2};})()`;
   const pressRest = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-next').getBoundingClientRect(),i=document.querySelector('.ll-fullscreen-next svg').getBoundingClientRect();const e=document.querySelector('.ll-fullscreen-next'),k=parseFloat(getComputedStyle(e).getPropertyValue('--ll-fullscreen-scale'))||1;return{x:b.x+b.width/2,y:b.y+b.height/2,width:b.width,w:e.offsetWidth,h:e.offsetHeight,limit:Math.min(Math.max(e.offsetHeight*.42,8*k),18*k),icon:i.width/i.height,iconX:i.x+i.width/2,calls:transportCalls.length};})()`);
