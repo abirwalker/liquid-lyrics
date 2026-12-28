@@ -10,10 +10,12 @@
     "pins": "node scripts/check-pins.mjs",
     "version": "npm run build",
     "test:lyrics": "node scripts/test-lyrics.mjs",
-    "test:renderer": "node scripts/test-renderer.mjs"
+    "test:renderer": "node scripts/test-renderer.mjs",
+    "test:visual": "playwright test --config visual/playwright.config.mjs"
   },
   "license": "AGPL-3.0-only",
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "@spicemod/creator": "^0.0.38",
     "@types/node": "^25.9.1",
     "@types/react": "^19.2.17",
