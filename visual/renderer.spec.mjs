@@ -80,6 +80,12 @@ for (const scene of ['line', 'word', 'backing', 'fullscreen', 'settings']) {
     await expect(page.locator(scene === 'fullscreen' ? '.ll-plain-lyrics' : '.ll-player')).toBeVisible();
     if (scene === 'settings') await expect(page.getByRole('dialog')).toBeInViewport({ ratio: 0.99 });
     if (scene === 'fullscreen') await expect(page.locator('.ll-fullscreen-play')).toBeVisible();
+    if (scene === 'word') await page.evaluate(() => {
+      // Playwright finishes even paused animations unless their playback rate is zero.
+      for (const animation of document.getAnimations()) {
+        if (animation.id.startsWith('fade-word-')) animation.playbackRate = 0;
+      }
+    });
     // Allow subpixel drift on the lead and credits as the backing row expands.
     const options = scene === 'backing' ? { maxDiffPixels: 200 } : {};
     await expect(page).toHaveScreenshot(scene + '.png', options);
