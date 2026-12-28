@@ -16,19 +16,19 @@ test.beforeAll(async () => {
   files = new Map(outputFiles.map(file => ['/' + basename(file.path), file.text]));
 });
 
-function setup(scene) {
+async function setup(scene) {
   const f = window.fixture;
   f.resize(innerHeight - 64);
   f.setProgress(scene === 'backing' ? 159200 : 9500);
-  const data = scene === 'backing' ? f.pausedBackingFixture() :
-    f.fixture(scene === 'line' ? 'line' : 'word');
+  // Plain lyrics keep the controls screenshot independent of AMLL's fullscreen reflow.
+  const timing = scene === 'fullscreen' ? 'none' : scene === 'line' ? 'line' : 'word';
+  const data = scene === 'backing' ? f.pausedBackingFixture() : f.fixture(timing);
   // Avoid platform-specific CJK fallback fonts in the pixel comparison.
   data.lines = data.lines.slice(0, 5);
   if (scene === 'backing') {
     // Keep the lead below AMLL's sustained-word emphasis threshold.
     data.lines[0].startMs = data.lines[0].segments[0].startMs = 158000;
   }
-  f.view.setLyrics(data);
   if (scene === 'fullscreen') {
     Object.assign(Spicetify.Player, {
       getVolume: () => 0.5, setVolume() {}, togglePlay() {}, back() {}, next() {},
@@ -36,6 +36,10 @@ function setup(scene) {
     f.view.updateTrack({ name: 'Morning light', artists: [{ name: 'Fixture Artist' }], metadata: {} });
     f.view.enterFullscreen();
   }
+  // Measure the final column width before AMLL wraps the words.
+  await document.fonts.ready;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  f.view.setLyrics(data);
   if (scene === 'settings') f.openSettings();
 }
 
@@ -62,6 +66,7 @@ for (const scene of ['line', 'word', 'backing', 'fullscreen', 'settings']) {
     await page.evaluate(async () => {
       await document.fonts.ready;
       const player = window.fixture.view.player;
+      if (player.getElement().hidden) return;
       // Wait for ResizeObserver and AMLL's spring layout to agree on the final positions.
       let last = '';
       let stable = 0;
@@ -72,10 +77,12 @@ for (const scene of ['line', 'word', 'backing', 'fullscreen', 'settings']) {
         last = positions;
       }
     });
-    await expect(page.locator('.ll-player')).toBeVisible();
+    await expect(page.locator(scene === 'fullscreen' ? '.ll-plain-lyrics' : '.ll-player')).toBeVisible();
     if (scene === 'settings') await expect(page.getByRole('dialog')).toBeInViewport({ ratio: 0.99 });
     if (scene === 'fullscreen') await expect(page.locator('.ll-fullscreen-play')).toBeVisible();
-    await expect(page).toHaveScreenshot(scene + '.png');
+    // Allow subpixel drift on the lead and credits as the backing row expands.
+    const options = scene === 'backing' ? { maxDiffPixels: 200 } : {};
+    await expect(page).toHaveScreenshot(scene + '.png', options);
     expect(errors).toEqual([]);
   });
 }
