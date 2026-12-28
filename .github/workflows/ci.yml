@@ -91,3 +91,27 @@ jobs:
             !logs/renderer-tests/chrome-*/
           retention-days: 7
           if-no-files-found: ignore
+
+  visual:
+    name: Visual regression (Chromium)
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install chromium --only-shell
+      - run: npm run test:visual
+      - name: Upload screenshot comparisons
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-diffs
+          path: logs/visual-tests/
+          retention-days: 7
+          if-no-files-found: ignore
