@@ -10,6 +10,7 @@ import { ProviderUnavailable } from './providers/request';
 import { defaultCache } from '../storage/cache';
 import { isMarkedInstrumental, markedInstrumentalResult } from '../storage/instrumental-marks';
 import { lyricsFiles, type LyricsFileStore } from '../storage/lyrics-files';
+import { removeDuplicateEnglishReadings } from './formats';
 import { cleanTitle, getPrimaryArtist, createCleanQuery } from './cleaner';
 import { lookupSpotifyIsrc, type IsrcResolver } from '../player/isrc';
 
@@ -113,7 +114,7 @@ export async function fetchLyrics(
   if (!query.probeAll && files.has(query.spotifyId)) {
     const file = await files.get(query.spotifyId);
     if (signal?.aborted) return null;
-    if (file) return file.result;
+    if (file) return removeDuplicateEnglishReadings(file.result);
   }
   if (!query.probeAll && isMarkedInstrumental(query.spotifyId)) return markedInstrumentalResult();
   const { primary, fallback } = createProviderTiers(query);
@@ -160,7 +161,7 @@ export async function fetchLyrics(
     if (entry.result && !providers.some(provider => provider.id === entry.result!.source)) {
       return { hit: false, result: null };
     }
-    return entry;
+    return entry.result ? { ...entry, result: removeDuplicateEnglishReadings(entry.result) } : entry;
   };
 
   let cachedFallback: LyricsResult | null = null;

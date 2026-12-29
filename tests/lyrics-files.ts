@@ -119,6 +119,14 @@ export async function runLyricsFileChecks() {
     check(fromFile?.source === USER_FILE_SOURCE && fromFile.lines[0].text === 'Hello there' && requests === 0,
       "The user's file wins over marks and providers without a lookup");
     check(!(await cache.get(query)).hit, "The user's file is not copied into the lyrics cache");
+    await store.set({ ...entry, format: 'ttml', name: 'old.ttml', result: {
+      ...entry.result, lang: 'en', romanization: 'apple',
+      lines: entry.result.lines.map(line => ({ ...line, roman: line.text })),
+    } });
+    const oldFile = await fetchLyrics(query, undefined, cache, undefined, store);
+    check(oldFile?.source === USER_FILE_SOURCE && !oldFile.romanization && oldFile.lines.every(line => !line.roman) &&
+      (await store.get('fileTrack'))?.result.romanization === 'apple' && requests === 0,
+      'Saved TTML copies are hidden on read without rewriting the imported file');
     const aborted = new AbortController();
     aborted.abort();
     check((await fetchLyrics(query, aborted.signal, cache, undefined, store)) === null, 'An aborted load returns nothing');
