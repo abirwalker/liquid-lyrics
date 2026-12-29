@@ -33,11 +33,16 @@ export function matchLyricsFile(name: string, header: string, choices: ImportTar
   const artist = normalize(/^\s*\[ar:([^\]\r\n]+)\]/im.exec(header)?.[1] ?? '');
   const length = /^\s*\[length:\s*(\d+):(\d{1,2}(?:\.\d+)?)\s*\]/im.exec(header);
   const duration = length ? (+length[1] * 60 + +length[2]) * 1000 : undefined;
-  const filename = normalize(name.replace(/\.[^./\\]+$/, ''));
+  const stem = name.replace(/\.[^./\\]+$/, '');
+  // A leading number can be part of the artist's name unless a separator marks a track number.
+  const filename = normalize(title ? stem.replace(/^\s*\d{1,3}\s*[-_.]\s*/, '') : stem);
+  const filenameArtist = title && filename.endsWith(` ${title}`) ? filename.slice(0, -title.length - 1)
+    : title && filename.startsWith(`${title} `) ? filename.slice(title.length + 1) : '';
   const matches = choices.filter(track => {
     const song = normalize(track.song);
     const by = normalize(track.artist);
     if (!song || (artist && artist !== by)) return false;
+    if (filenameArtist && filenameArtist !== by) return false;
     if (duration && track.durationMs && Math.abs(track.durationMs - duration) > 3000) return false;
     return title ? title === song : filename === song || filename === `${by} ${song}` || filename === `${song} ${by}`;
   });

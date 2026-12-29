@@ -32,6 +32,17 @@ export async function runLyricsFileChecks() {
     'Tagged title, artist and length identify a recording');
   check(!matchLyricsFile('Another song.lrc', '[ar:Other]', choices), 'A conflicting artist prevents a match');
 
+  const titleOnly = '[ti:Another song]';
+  check(!matchLyricsFile('Other - Another song.lrc', titleOnly, choices) &&
+    !matchLyricsFile('Another song - Other.lrc', titleOnly, choices) &&
+    !matchLyricsFile('01 - Another song - Other.lrc', titleOnly, choices) &&
+    !matchLyricsFile('21 Coast - Another song.lrc', titleOnly, choices),
+    'A title tag alone cannot override a different artist in either filename order');
+  check(matchLyricsFile('Coast - Another song.lrc', titleOnly, choices)?.spotifyId === 'second' &&
+    matchLyricsFile('01 - Coast - Another song.lrc', titleOnly, choices)?.spotifyId === 'second' &&
+    matchLyricsFile('01.lrc', titleOnly, choices)?.spotifyId === 'second',
+    'Consistent and numbered files can still use the title tag');
+
   const lrc = parseLyricsFile('song.lrc', '﻿[ar:Artist]\n[00:01.00]Hello there\n[00:03.50]Second line\n[00:05.00]\n', 8000);
   check(lrc?.format === 'lrc' && lrc.result.source === USER_FILE_SOURCE && lrc.result.lines.length === 2 &&
     lrc.result.lines[0].timing === 'line' && lrc.result.lines[0].endMs === 3500, 'Plain LRC files read line by line');
