@@ -483,7 +483,7 @@ export interface LyricsViewCallbacks {
   /** Without it, the full-screen menu has no Settings item. */
   onOpenSettings?: () => void;
   /** A lyrics file dropped on the view; without it, dropping a file does nothing. */
-  onDropFile?: (file: File) => void;
+  onDropFiles?: (files: File[]) => void;
 }
 
 export class LyricsView {
@@ -625,15 +625,15 @@ export class LyricsView {
     this.overlay.addEventListener('pointerleave', this.hideMainActions, { signal: this.events.signal });
     // Without preventDefault on dragover, Spotify's page would open a dropped file in place of the app.
     this.overlay.addEventListener('dragover', (event) => {
-      if (!this.callbacks.onDropFile || !event.dataTransfer?.types.includes('Files')) return;
+      if (!this.callbacks.onDropFiles || !event.dataTransfer?.types.includes('Files')) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = 'copy';
     }, { signal: this.events.signal });
     this.overlay.addEventListener('drop', (event) => {
-      const file = event.dataTransfer?.files[0];
-      if (!this.callbacks.onDropFile || !file) return;
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (!this.callbacks.onDropFiles || !files.length) return;
       event.preventDefault();
-      this.callbacks.onDropFile(file);
+      this.callbacks.onDropFiles(files);
     }, { signal: this.events.signal });
 
     // The paused loop sleeps; these are the inputs that can move lines before the next poll.
@@ -1064,11 +1064,12 @@ export class LyricsView {
   }
 
   private onFullscreenChange = () => {
-    if (this.fullscreen && document.fullscreenElement !== this.overlay) this.exitFullscreen();
+    if (!this.fullscreen || document.fullscreenElement === this.overlay) return;
+    this.exitFullscreen();
   };
 
-  public exitFullscreen() {
-    if (!this.fullscreen) return;
+  public exitFullscreen(returnToMain = this.returnToMain) {
+    if (!this.fullscreen) return false;
     this.fullscreen = false;
     document.documentElement.style.overflow = this.rootOverflow;
     document.body.style.overflow = this.bodyOverflow;
@@ -1089,10 +1090,11 @@ export class LyricsView {
     this.overlay.removeAttribute('aria-label');
     this.host?.prepend(this.overlay);
     this.trackPanel.setFullscreen(false);
-    if (!this.returnToMain) this.unmount();
+    if (!returnToMain) this.unmount();
     else this.player.calcLayout(LayoutReason.Resize);
     this.fullscreenTrigger?.focus();
     this.fullscreenTrigger = null;
+    return true;
   }
 
   public mount() {

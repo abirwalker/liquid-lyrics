@@ -1,4 +1,5 @@
 import { LyricsView } from '../src/renderer/lyrics-view';
+import { showLyricsFileSheet } from '../src/renderer/lyrics-file-sheet';
 import { closeSettings, openSettings } from '../src/renderer/settings-panel';
 import { adaptSpotifyLyrics } from '../src/lyrics/providers/spotify';
 import type { LyricsResult } from '../src/types/types';
@@ -241,6 +242,11 @@ Object.assign(window, { fixture: {
   view, fixture, spotifyInterludeFixture, backgroundFixture, overlappingTaggedBackingFixture, bracketFixture, sunflowerFixture, standaloneBackingFixture,
   forwardBackingFixture, rockabyeShapeFixture, pausedBackingFixture, emphasisFixture, romanizedFixture,
   measure, seeks, visibility, closeSettings,
+  openImport: () => {
+    const target = { song: 'Fixture song', artist: 'Fixture artist', spotifyId: 'test' };
+    showLyricsFileSheet({ target, choices: [target], files: [], beforePick: () => view.exitFullscreen(true),
+      saved: () => {}, remove: async () => {} });
+  },
   openSettings: () => openSettings({ version: '1.0.0', reloadLyrics: () => {}, showWhatsNew: () => {}, applyRomanization: () => view.refreshRomanization(), addLyricsFile: async () => null }),
   setSeekLag: (ms: number) => { seekLagMs = ms; },
   setProgress: (time: number) => { progress = time; autoAdvanceBase = time; autoAdvanceStart = performance.now(); },

@@ -1414,6 +1414,49 @@ try {
   await command('Runtime.evaluate',{expression:'fixture.view.enterFullscreen()',userGesture:true});
   await wait(400); await until(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`);
   assert.equal(await evaluate(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`),true,'real browser fullscreen enters on user activation');
+  await evaluate('fixture.openImport()');
+  await until(`!!document.querySelector('.ll-lyrics-drop:enabled')`);
+  await evaluate(`document.querySelector('.ll-lyrics-paste').focus()`);
+  await evaluate(`(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['Fixture'], 'lyrics.txt'));
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', {clipboardData:transfer, bubbles:true}));
+  })()`);
+  await until(`!!document.fullscreenElement?.querySelector('.ll-import-row')`);
+  await evaluate(`document.querySelector('.ll-lyrics-file .ll-settings-close').click()`);
+  for (const pick of [false, true]) {
+    await evaluate(`fixture.openImport()`);
+    await until(`document.querySelector('.ll-lyrics-drop:enabled') !== null`);
+    // Intercept only the OS dialog; the app handles the fullscreen transition.
+    await evaluate(`(() => {
+      document.addEventListener('click', function intercept(event) {
+        if (!event.target.matches('.ll-lyrics-picker')) return;
+        document.removeEventListener('click', intercept, true);
+        event.preventDefault();
+      }, true);
+      document.querySelector('.ll-lyrics-drop').click();
+    })()`);
+    await until(`!document.fullscreenElement && document.querySelector('.ll-lyrics-file')?.closest('.ll-settings-backdrop')?.parentElement === document.body`);
+    assert.equal(await evaluate(`fixture.view.getIsVisible() && !document.querySelector('.ll-fullscreen') &&
+      !!document.querySelector('#liquid-lyrics-overlay .ll-lyrics-picker, body > .ll-lyrics-picker')`),
+      true, 'native chooser returns to main lyrics');
+    await evaluate(`(() => {
+      const input = document.querySelector('.ll-lyrics-picker');
+      if (${pick}) {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File(['Test'], 'fixture.txt'));
+        input.files = transfer.files;
+      }
+      input.dispatchEvent(new Event('${pick ? 'change' : 'cancel'}'));
+    })()`);
+    await until(`!document.querySelector('.ll-lyrics-picker') && !!document.querySelector('${pick ? '.ll-import-row' : '.ll-lyrics-drop:enabled'}')`);
+    await evaluate(`document.querySelector('.ll-lyrics-file .ll-settings-close').click()`);
+    assert.equal(await evaluate(`fixture.view.getIsVisible() && !document.fullscreenElement && !!document.querySelector('#liquid-lyrics-overlay')`),
+      true, 'closing import leaves main lyrics visible');
+    if (!pick) await evaluate('fixture.view.unmount()');
+    await command('Runtime.evaluate',{expression:'fixture.view.enterFullscreen()',userGesture:true});
+    await until(`!!document.fullscreenElement?.matches('#liquid-lyrics-overlay')`);
+  }
   // Full screen draws only the full-screen element, so a sheet outside it would stay hidden.
   await evaluate('fixture.openSettings()');
   assert.equal(await evaluate("document.fullscreenElement.contains(document.querySelector('.ll-settings-backdrop'))"),true,'settings open on top of full screen');

@@ -1,15 +1,16 @@
-import type { LyricsFileOutcome } from './lyrics-file';
-import { pickLyricsFile } from './lyrics-file';
+import type { ImportTarget } from '../lyrics/import-targets';
+import { lyricsFiles } from '../storage/lyrics-files';
+import { importPastedLyrics, pickLyricsFiles } from './lyrics-file';
+import { previewFiles } from './lyrics-file-preview';
 import { LiveGlass } from './live-glass';
 import { mountSheet } from './sheet-host';
 
 export interface LyricsFileSheetOptions {
-  /** The playing song, e.g. "Wake Me Up by Avicii". */
-  songLabel: string;
-  /** Name of the file this song already uses, if any. */
-  currentFile: string | null;
-  importFile(file: File): Promise<LyricsFileOutcome | null>;
-  importText(text: string): Promise<LyricsFileOutcome | null>;
+  target: ImportTarget;
+  choices: ImportTarget[];
+  files: File[];
+  beforePick?(): void;
+  saved(ids: string[]): void;
   remove(): Promise<void>;
 }
 
@@ -46,10 +47,27 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
 
   const title = document.createElement('h2');
   title.id = 'll-lyrics-file-title';
-  title.textContent = options.currentFile ? 'Replace lyrics' : 'Add lyrics';
-  const song = document.createElement('p');
+  const { target } = options;
+  title.textContent = 'Add lyrics';
+  const song = document.createElement('div');
   song.className = 'll-lyrics-file-song';
-  song.textContent = `For ${options.songLabel}`;
+  const artwork = target.imageUri?.replace(/^spotify:image:/, 'https://i.scdn.co/image/');
+  if (artwork && /^https:\/\/i\.scdn\.co\/image\/[\da-z]+$/i.test(artwork)) {
+    const cover = document.createElement('img');
+    cover.alt = '';
+    cover.onerror = () => cover.remove();
+    cover.src = artwork;
+    song.append(cover);
+  }
+  const details = document.createElement('div');
+  const name = document.createElement('strong');
+  name.textContent = target.song;
+  const artist = document.createElement('span');
+  artist.textContent = [target.artist, target.album].filter(Boolean).join(' · ');
+  details.append(name, artist);
+  song.append(details);
+  song.id = 'll-import-target';
+  card.setAttribute('aria-describedby', song.id);
 
   const currentRow = document.createElement('div');
   currentRow.className = 'll-lyrics-file-current';
@@ -60,20 +78,20 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     currentRow.hidden = !name;
     currentName.textContent = name ? `Using ${name}` : '';
   };
-  showCurrent(options.currentFile);
+  showCurrent(null);
 
-  // A button, so the drop area is also the keyboard way in to the file picker.
   const drop = document.createElement('button');
   drop.type = 'button';
   drop.className = 'll-lyrics-drop';
   const dropTitle = document.createElement('strong');
-  dropTitle.textContent = 'Drop a lyrics file here';
+  dropTitle.textContent = 'Drop lyrics files here';
   const dropHint = document.createElement('span');
-  dropHint.textContent = 'or click to choose one';
+  dropHint.textContent = 'or click to choose one or more files';
   const formats = document.createElement('span');
   formats.className = 'll-lyrics-drop-formats';
   formats.textContent = 'TTML, LRC, SRT, WebVTT, YRC, QRC, LYS or text';
   drop.append(dropTitle, dropHint, formats);
+  drop.setAttribute('aria-describedby', song.id);
 
   const paste = document.createElement('textarea');
   paste.className = 'll-lyrics-paste';
@@ -89,19 +107,21 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
   const actions = document.createElement('div');
   actions.className = 'll-jp-prompt-actions';
   const cancel = textButton('Cancel');
-  const usePasted = textButton('Use pasted lyrics', true);
-  usePasted.disabled = true;
-  actions.append(cancel, usePasted);
+  const submit = textButton('Use pasted lyrics', true);
+  submit.disabled = true;
+  actions.append(cancel, submit);
 
   card.append(closeButton(), title, song, currentRow, drop, paste, status, actions);
   backdrop.append(card);
   const glass = new LiveGlass([card]);
 
   let busy = false;
+  let preview: Awaited<ReturnType<typeof previewFiles>> | undefined;
+  let closed = false;
   const setBusy = (value: boolean) => {
     busy = value;
     for (const button of [drop, remove, cancel]) button.disabled = value;
-    usePasted.disabled = value || !paste.value.trim();
+    if (!preview) submit.disabled = value || !paste.value.trim();
     paste.disabled = value;
   };
   const showError = (message: string | null) => {
@@ -109,36 +129,89 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     status.textContent = message ?? '';
   };
 
-  async function run(step: () => Promise<LyricsFileOutcome | null>) {
+  async function run(step: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
     showError(null);
     try {
-      const outcome = await step();
-      if (outcome?.ok) {
-        dismiss();
-        return;
-      }
-      if (outcome) showError(outcome.message);
+      await step();
+    } catch {
+      showError('Couldn’t finish the import. Check your files and storage, then try again.');
     } finally {
-      if (!closed) setBusy(false);
+      if (!closed) {
+        setBusy(false);
+        if (!card.contains(document.activeElement)) {
+          const first = preview?.list.querySelector<HTMLElement>('select:enabled, label:not([hidden]) input');
+          (preview ? first ?? (submit.disabled ? cancel : submit) : drop).focus({ preventScroll: true });
+        }
+      }
     }
   }
 
+  function edit() {
+    preview?.list.remove();
+    preview = undefined;
+    song.hidden = drop.hidden = paste.hidden = false;
+    currentRow.hidden = !currentName.textContent;
+    title.textContent = currentRow.hidden ? 'Add lyrics' : 'Replace lyrics';
+    submit.textContent = currentRow.hidden ? 'Use pasted lyrics' : 'Replace with pasted lyrics';
+    submit.disabled = !paste.value.trim();
+    cancel.textContent = 'Cancel';
+    showError(null);
+    drop.focus({ preventScroll: true });
+  }
+  async function review(files: File[]) {
+    if (!files.length) return;
+    if (files.length > 50) {
+      showError('Choose up to 50 files at a time.');
+      return;
+    }
+    const next = await previewFiles(files, options.choices, submit);
+    if (closed) return;
+    preview?.list.remove();
+    preview = next;
+    title.textContent = files.length > 1 ? 'Match lyrics to songs' : 'Review lyrics file';
+    song.hidden = files.length > 1;
+    drop.hidden = paste.hidden = currentRow.hidden = true;
+    cancel.textContent = 'Back';
+    status.before(next.list);
+  }
   drop.addEventListener('click', () => void run(async () => {
-    const file = await pickLyricsFile();
-    return file ? options.importFile(file) : null;
+    options.beforePick?.();
+    await review(await pickLyricsFiles());
   }));
-  paste.addEventListener('input', () => {
-    usePasted.disabled = busy || !paste.value.trim();
+  card.addEventListener('paste', event => {
+    const files = Array.from(event.clipboardData?.files ?? []);
+    if (!files.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (preview) return showError('Go back to choose different files.');
+    void run(() => review(files));
   });
-  usePasted.addEventListener('click', () => void run(() => options.importText(paste.value)));
+  paste.addEventListener('input', () => {
+    submit.disabled = busy || !paste.value.trim();
+  });
+  submit.addEventListener('click', () => void run(async () => {
+    if (preview) {
+      const { ids, failed } = await preview.save();
+      if (ids.length) options.saved(ids);
+      if (!failed) dismiss();
+      else {
+        if (ids.includes(target.spotifyId)) showCurrent((await lyricsFiles.get(target.spotifyId))?.name ?? null);
+        currentRow.hidden = true;
+        showError('Check the marked files. Saved files won’t be imported again.');
+      }
+      return;
+    }
+    const result = await importPastedLyrics(paste.value, target.spotifyId, target.durationMs);
+    if (!result.ok) return showError(result.message);
+    options.saved([target.spotifyId]);
+    dismiss();
+  }));
   remove.addEventListener('click', () => void run(async () => {
     await options.remove();
     showCurrent(null);
-    title.textContent = 'Add lyrics';
-    drop.focus({ preventScroll: true });
-    return null;
+    edit();
   }));
 
   // The whole sheet takes the drop, so a file let go a little outside the dashed area still counts.
@@ -165,8 +238,9 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     event.preventDefault();
     dragDepth = 0;
     drop.classList.remove('ll-lyrics-drop-active');
-    const file = event.dataTransfer?.files[0];
-    if (file) void run(() => options.importFile(file));
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (preview) return showError('Go back to choose different files.');
+    if (files.length) void run(() => review(files));
   });
 
   const onKey = (event: KeyboardEvent) => {
@@ -178,7 +252,7 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     }
     if (event.key !== 'Tab') return;
     event.stopPropagation();
-    const focusable = [...card.querySelectorAll<HTMLElement>('button:not(:disabled), textarea:not(:disabled)')]
+    const focusable = [...card.querySelectorAll<HTMLElement>(':is(button, textarea, select, input):not(:disabled)')]
       .filter(element => element.getClientRects().length);
     const index = focusable.indexOf(document.activeElement as HTMLElement);
     if (index < 0 || (event.shiftKey && index === 0) || (!event.shiftKey && index === focusable.length - 1)) {
@@ -193,9 +267,8 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     if (pressedBackdrop && event.target === backdrop && !busy) dismiss();
   });
   card.querySelector('.ll-settings-close')!.addEventListener('click', () => { if (!busy) dismiss(); });
-  cancel.addEventListener('click', () => dismiss());
+  cancel.addEventListener('click', () => preview ? edit() : dismiss());
 
-  let closed = false;
   function dismiss() {
     if (closed) return;
     closed = true;
@@ -209,6 +282,12 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
   document.addEventListener('keydown', onKey, true);
   current = dismiss;
   const unmount = mountSheet(backdrop);
-  drop.focus({ preventScroll: true });
+  void run(async () => {
+    const entry = await lyricsFiles.get(target.spotifyId);
+    if (closed) return;
+    showCurrent(entry?.name ?? null);
+    edit();
+    if (options.files.length) await review(options.files);
+  });
   return dismiss;
 }
