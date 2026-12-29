@@ -9,11 +9,12 @@ const LIGHT_REACH_PX = 260;
 const MAX_LENS_AREA = 1_048_576;
 const MAX_LENS_SIDE = 4096;
 
-// Segmented pill uses LENS's calmer bend (0.72 refraction, 0.55 depth).
+// Keep the rim shallow so narrow strokes stay legible as the lens crosses a letter.
 const SEGMENTED_LENS: Material = {
   ...Material.LENS,
-  refraction: Material.LENS.refraction * 0.72,
-  depth: Material.LENS.depth * 0.55,
+  refraction: 3.2,
+  depth: 5.2,
+  outerRefraction: 1.5,
 };
 
 const MATERIALS: Record<string, Material> = {

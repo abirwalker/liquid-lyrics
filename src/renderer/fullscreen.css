@@ -920,29 +920,34 @@
   transition: background 160ms ease, color 160ms ease;
 }
 .ll-settings-segmented button[aria-pressed='true'] { background: #fff; color: #000; }
-/* glass-segmented.ts slides the white pill between the labels as the slider's lens. The face is the
-   pill with the chosen label drawn inside it, clipped to the thumb and laid under the lens so the
-   label bends with it; the real labels stay quiet underneath. */
+/* Blend a single label against the moving pill so the colour changes without duplicating glyphs. */
 .ll-glass-segmented { position: relative; }
-.ll-glass-segmented button[aria-pressed='true'] { background: none; color: rgb(255 255 255 / 78%); }
+.ll-glass-segmented button,
+.ll-glass-segmented button[aria-pressed='true'] {
+  position: relative;
+  z-index: 1;
+  background: none;
+  color: #fff;
+  mix-blend-mode: difference;
+  transition: none;
+}
+.ll-glass-segmented button span { display: block; pointer-events: none; }
 .ll-segmented-face {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: rgb(255 255 255 / calc(var(--ll-face, 1) * 100%));
   clip-path: inset(50%);
 }
-.ll-segmented-face span {
+/* The lifted lens extends past the row. Its clip needs white fill beyond both edges. */
+.ll-segmented-face::before {
+  content: '';
   position: absolute;
-  display: grid;
-  place-items: center;
-  color: #000;
-  font-weight: 700;
-  scale: var(--ll-face-grow, 1);
+  inset: -1em;
+  background: rgb(255 255 255 / calc(var(--ll-face, 1) * 100%));
 }
 .ll-glass-segmented .ll-glass-thumb {
-  /* @abirwalker/web-glass Material.LENS with segmented's calmer bend (0.72 refraction, 0.55 depth). */
   --ll-glass-material: segmented;
+  z-index: 2;
   opacity: 0;
 }
 /* React Aria keeps the last native row lit while the injected row is hovered (profile-menu.ts). */
@@ -1631,6 +1636,8 @@
   }
   .ll-glass-thumb { backdrop-filter: none; -webkit-backdrop-filter: none; }
   .ll-glass-thumb::before { opacity: 1; }
+  .ll-glass-segmented .ll-glass-thumb::before { opacity: 0; }
+  .ll-segmented-face::before { background: #fff; }
   .ll-glass-switch .ll-glass-thumb::after { opacity: var(--ll-switch-on, 0); }
 }
 @media (prefers-contrast: more) {

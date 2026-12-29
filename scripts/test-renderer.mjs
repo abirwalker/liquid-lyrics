@@ -2084,11 +2084,15 @@ try {
   assert.ok(Math.abs(pillRest.center - above.center) < 1 && Math.abs(pillRest.width - above.width) < 1 && pillRest.lens === 0,
     `the pill rests under the chosen position, with no lens: ${JSON.stringify({ pillRest, above })}`);
   const belowPoint = await evaluate(`(()=>{const b=[...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent==='Below');b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+  assert.equal(await evaluate(`document.querySelector('.ll-glass-segmented .ll-segmented-face').textContent`), '',
+    'the lens must not carry a second copy of the position labels across the buttons');
+  const labelScale = `Number(getComputedStyle(document.querySelector('.ll-glass-segmented button[aria-pressed=true] span')).scale) || 1`;
   const { pillHeld, pillCrossing } = await withAnimationClock(async clock => {
     await command('Input.dispatchMouseEvent',{type:'mousePressed',x:belowPoint.x,y:belowPoint.y,button:'left',clickCount:1});
     const lifted = await clock.stepUntil(`${pillState}.lift > .9`, 50);
     assert.equal(lifted, true, 'a held segmented pill reaches lifted state within 50 stepped frames');
     const held = await evaluate(pillState);
+    assert.ok(await evaluate(labelScale) > 1.1, 'the lifted lens magnifies the selected label');
     await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:belowPoint.x,y:belowPoint.y,button:'left',clickCount:1});
     const crossing = await clock.step(pillState, 26);
     return { pillHeld: held, pillCrossing: crossing };
@@ -2100,6 +2104,7 @@ try {
     `the pill crosses to the new position still lifted: ${JSON.stringify(pillCrossing.slice(0, 8))}`);
   await until(restingAt(below));
   const pillSettled = await evaluate(pillState);
+  assert.equal(await evaluate(labelScale), 1, 'the label returns to normal size when the pill settles');
   assert.ok(Math.abs(pillSettled.center - below.center) < 1 && Math.abs(pillSettled.width - below.width) < 1 && pillSettled.lens === 0 &&
     await evaluate(`[...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent==='Below').getAttribute('aria-pressed')`) === 'true',
     `and settles under it at its width: ${JSON.stringify({ pillSettled, below })}`);

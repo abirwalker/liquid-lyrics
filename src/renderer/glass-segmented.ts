@@ -1,9 +1,9 @@
 // rust-glass's segmented control (widgets/segmented.rs, under the MIT notice in glass-thumb.ts): the
 // selection is the slider's thumb. A white pill sits under the chosen label; a press lifts it into
 // a lens where it is, and a change carries it to the new label still lifted, its width easing to
-// the new label's. The chosen label is drawn inside the pill, under the lens, so it bends with it.
+// the new label's. Each label grows as the lens passes over its centre.
 // Unlike rust-glass's, it cannot be dragged.
-import { Spring, type Tuning } from '@abirwalker/web-glass';
+import { smoothstep, Spring, type Tuning } from '@abirwalker/web-glass';
 import { Thumb, type Size } from './glass-thumb';
 
 const TRAVEL: Tuning = { response: 0.36, damping: 0.8 };
@@ -12,12 +12,11 @@ const WIDTH: Tuning = { response: 0.38, damping: 0.86 };
 const CLEAR = 0.8;
 
 export class GlassSegmented {
-  // The white pill and the chosen label inside it, clipped to the thumb.
   private readonly face = document.createElement('div');
   readonly lens = document.createElement('div');
   private readonly group: HTMLElement;
   private readonly buttons: HTMLElement[];
-  private readonly labels: HTMLElement[];
+  private readonly labels: { element: HTMLSpanElement; center: number }[];
   private readonly thumb = new Thumb();
   private readonly width = new Spring();
   private readonly motion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -36,11 +35,11 @@ export class GlassSegmented {
     this.face.className = 'll-segmented-face';
     this.face.setAttribute('aria-hidden', 'true');
     this.labels = buttons.map(button => {
-      const label = document.createElement('span');
-      label.textContent = button.textContent;
-      return label;
+      const element = document.createElement('span');
+      element.append(...button.childNodes);
+      button.append(element);
+      return { element, center: 0 };
     });
-    this.face.append(...this.labels);
     this.lens.className = 'll-glass-thumb';
     this.lens.setAttribute('aria-hidden', 'true');
     if (enabled) this.setEnabled(true);
@@ -65,6 +64,7 @@ export class GlassSegmented {
       window.removeEventListener('pointerup', this.up);
       window.removeEventListener('pointercancel', this.up);
       this.group.classList.remove('ll-glass-segmented');
+      for (const { element } of this.labels) element.style.scale = '';
       this.face.remove();
       this.lens.remove();
     }
@@ -116,7 +116,9 @@ export class GlassSegmented {
       this.thumb.pos.set(center);
       this.thumb.lift.set(0);
       this.width.set(button.offsetWidth);
-      this.placeLabels();
+      this.buttons.forEach((cell, i) => {
+        this.labels[i]!.center = cell.offsetLeft + cell.offsetWidth / 2;
+      });
       const widest = Math.max(...this.buttons.map(b => b.offsetWidth));
       this.largest = { width: widest * 1.07 + 4, height: this.group.offsetHeight * 1.34 };
       this.lens.style.width = `${this.largest.width.toFixed(2)}px`;
@@ -137,17 +139,6 @@ export class GlassSegmented {
     }
   };
 
-  // The labels inside the pill sit exactly over the real ones.
-  private placeLabels() {
-    this.buttons.forEach((button, i) => {
-      const style = this.labels[i]!.style;
-      style.left = `${button.offsetLeft}px`;
-      style.top = `${button.offsetTop}px`;
-      style.width = `${button.offsetWidth}px`;
-      style.height = `${button.offsetHeight}px`;
-    });
-  }
-
   private render(frame: { width: number; height: number; lift: number }, height: number) {
     const lift = Math.min(Math.max(frame.lift, 0), 1);
     const x = this.thumb.pos.value;
@@ -157,8 +148,11 @@ export class GlassSegmented {
     const face = this.face.style;
     face.clipPath = `inset(${top.toFixed(2)}px ${(this.group.offsetWidth - left - frame.width).toFixed(2)}px ${top.toFixed(2)}px ${left.toFixed(2)}px round ${radius.toFixed(2)}px)`;
     face.setProperty('--ll-face', (1 + (CLEAR - 1) * lift).toFixed(3));
-    // The chosen label grows a little in the lens, as segmented.rs's does.
-    face.setProperty('--ll-face-grow', (1 + 0.15 * lift).toFixed(3));
+    // Magnify a word as a unit so the rim never clips a second copy of a letter.
+    for (const { element, center } of this.labels) {
+      const amount = this.motion.matches ? 0 : lift * smoothstep(frame.width, 0, Math.abs(x - center));
+      element.style.scale = amount ? (1 + 0.15 * amount).toFixed(3) : '';
+    }
     const { largest } = this;
     const lens = this.lens.style;
     lens.transform = `translate(${(x - largest.width / 2).toFixed(2)}px, -50%) scale(${(frame.width / largest.width).toFixed(4)}, ${(frame.height / largest.height).toFixed(4)})`;
