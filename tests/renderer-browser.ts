@@ -1,5 +1,6 @@
 import { LyricsView } from '../src/renderer/lyrics-view';
 import { applyLiquidGlass, setLiquidGlassOn } from '../src/storage/experiments';
+import { showLyricsFileSheet } from '../src/renderer/lyrics-file-sheet';
 import { closeSettings, openSettings } from '../src/renderer/settings-panel';
 import type { Origin } from '../src/renderer/glass-morph';
 import { showUpdateNotice } from '../src/renderer/update-notice';
@@ -253,6 +254,11 @@ Object.assign(window, { fixture: {
   measure, seeks, visibility, closeSettings, setLiquidGlassOn,
   openSettings: () => openFixtureSettings(),
   closeNotes: () => { removeNotes?.(); removeNotes = null; },
+  openImport: () => {
+    const target = { song: 'Fixture song', artist: 'Fixture artist', spotifyId: 'test' };
+    showLyricsFileSheet({ target, choices: [target], files: [], beforePick: () => view.exitFullscreen(true),
+      saved: () => {}, remove: async () => {} });
+  },
   setSeekLag: (ms: number) => { seekLagMs = ms; },
   setProgress: (time: number) => { progress = time; autoAdvanceBase = time; autoAdvanceStart = performance.now(); },
   setAutoAdvance: (enabled: boolean) => {

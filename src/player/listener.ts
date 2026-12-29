@@ -1,5 +1,5 @@
 import type { LyricsQuery, LyricsResult } from '../types/types';
-import { getSongwriters } from '../types/types';
+import { getSongwriters, stripRomanization } from '../types/types';
 import { logger as defaultLogger } from '../utils/logger';
 import { ProviderUnavailable } from '../lyrics/providers/request';
 
@@ -147,12 +147,7 @@ export function createLyricsController(
 
   function clearRomanization() {
     if (!state.result || state.result.romanization !== 'liquid-lyrics') return;
-    const { romanization: _r, ...rest } = state.result;
-    const lines = rest.lines.map(({ roman: _lineRoman, ...line }) => ({
-      ...line,
-      segments: line.segments.map(({ roman: _segRoman, ...segment }) => segment),
-    }));
-    publish({ ...state, result: { ...rest, lines } });
+    publish({ ...state, result: stripRomanization(state.result) });
   }
 
   // After the timed retries run out, coming back online still retries once more.

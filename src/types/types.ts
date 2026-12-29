@@ -45,6 +45,14 @@ export interface LyricsProvider {
   fetch(query: LyricsQuery, signal?: AbortSignal): Promise<LyricsResult | null>;
 }
 
+export function stripRomanization({ romanization: _credit, ...result }: LyricsResult): LyricsResult {
+  const lines = result.lines.map(({ roman: _lineRoman, ...line }) => ({
+    ...line,
+    segments: line.segments.map(({ roman: _segRoman, ...segment }) => segment),
+  }));
+  return { ...result, lines };
+}
+
 export function hasSyncedLyrics(result: LyricsResult): boolean {
   return !result.instrumental && result.lines.some(line => line.timing !== 'none');
 }
