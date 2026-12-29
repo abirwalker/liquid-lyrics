@@ -136,7 +136,13 @@ export function removeDuplicateEnglishReadings(result: LyricsResult): LyricsResu
   // layer if any line uses another script or supplies a distinct reading.
   for (const line of result.lines) {
     if (/(?!\p{Script=Latin})\p{L}/u.test(line.text)) return result;
-    if (line.roman && readingKey(line.roman) !== readingKey(line.text)) return result;
+    if (line.roman) {
+      const reading = readingKey(line.roman);
+      if (reading !== readingKey(line.text)) {
+        const lead = line.segments.filter(segment => !isBackground(segment.role)).map(segment => segment.text).join('');
+        if (reading !== readingKey(lead)) return result;
+      }
+    }
     for (const segment of line.segments) {
       if (segment.roman && readingKey(segment.roman) !== readingKey(segment.text)) return result;
     }

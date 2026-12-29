@@ -361,6 +361,18 @@ export async function runBoundaryChecks() {
   check(backing.length === 2 && backing[0].words[0].word === 'Blue sky' && backing[1].isBG &&
     backing[1].words[0].word === 'sky' && backing.every(line => !line.romanLyric),
     'Duplicate detection precedes the split into lead and backing vocals');
+  const tagged = 'Blue sky <span role="x-bg">(sky)</span>';
+  const taggedCopy = biniRoman(tagged, tagged);
+  const taggedLines = convertToAmllLines(taggedCopy, { position: 'below', swap: false });
+  check(taggedCopy?.romanization === undefined && taggedLines.length === 2 && taggedLines[1].isBG &&
+    taggedLines.every(line => !line.romanLyric), 'Tagged backing vocals do not turn a copied lead into a distinct reading');
+  const timedEcho = '<span begin="1" end="2">Blue</span><span role="x-bg" begin="2" end="3">sky</span>';
+  check(biniRoman(timedEcho, timedEcho)?.romanization === undefined &&
+    biniRoman(timedEcho, timedEcho.replace('sky', 'cloud'))?.lines[0].segments[1].roman === 'cloud',
+    'A distinct timed backing reading survives even if the lead is copied');
+  check(biniRoman(tagged, 'Other words')?.lines[0].roman === 'Other words' &&
+    biniRoman(tagged, 'Blue sky (sky)')?.romanization === undefined,
+    'Tagged vocals keep distinct lead readings and still recognize a copy of the entire line');
   const regionalEnglish = biniRoman('Night, sky!', 'NIGHT  sky', 'en-US');
   check(regionalEnglish !== null && regionalEnglish.romanization === undefined &&
     biniRoman('Café', 'Cafe')?.lines[0].roman === 'Cafe',
