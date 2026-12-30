@@ -1,13 +1,8 @@
 import { MAX_LYRICS_FILE_BYTES } from '../lyrics/file-formats';
 import { matchLyricsFile, type ImportTarget } from '../lyrics/import-targets';
 import { lyricsFiles, type LyricsFileStore } from '../storage/lyrics-files';
+import { songOptions, songPicker } from './import-song-picker';
 import { importLyricsFile } from './lyrics-file';
-
-function songLabel(track: ImportTarget) {
-  const seconds = Math.round((track.durationMs ?? 0) / 1000);
-  const duration = seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '';
-  return [track.song, track.artist, track.album, duration].filter(Boolean).join(' · ');
-}
 
 export async function previewFiles(files: File[], choices: ImportTarget[], submit: HTMLButtonElement,
   store: LyricsFileStore = lyricsFiles) {
@@ -18,11 +13,9 @@ export async function previewFiles(files: File[], choices: ImportTarget[], submi
   hint.textContent = multiple ? 'Check each song against your queue and recent tracks. Skip files you don’t want to save.'
     : 'Check the file before saving it to this song.';
   list.append(hint);
-  const labels = choices.map(songLabel);
-  const options = labels.map((label, i) => labels.indexOf(label) === labels.lastIndexOf(label)
-    ? label : `${label} · ${choices[i].spotifyId}`);
+  const options = multiple ? songOptions(choices) : [];
   const rows: {
-    file: File; select: HTMLSelectElement; target(): ImportTarget | undefined;
+    file: File; id: string; input?: HTMLInputElement;
     note: HTMLElement; error: string; saved: boolean;
   }[] = [];
   for (const file of files) {
@@ -30,36 +23,35 @@ export async function previewFiles(files: File[], choices: ImportTarget[], submi
     row.className = 'll-import-row';
     const name = document.createElement('strong');
     name.textContent = file.name;
-    const select = document.createElement('select');
-    select.setAttribute('aria-label', `Song for ${file.name}`);
-    select.add(new Option('Choose a song', ''));
-    select.add(new Option('Skip this file', 'skip'));
-    for (const [i, track] of choices.entries()) {
-      select.add(new Option(options[i], track.spotifyId));
-    }
+    let id = '';
     const note = document.createElement('span');
     note.setAttribute('role', 'status');
-    const target = () => choices.find(track => track.spotifyId === select.value);
     let error = '';
     if (file.size > MAX_LYRICS_FILE_BYTES) error = 'Over 2 MB. Choose a smaller file.';
     else if (!file.size) error = 'This file is empty.';
     else if (multiple) {
       try {
         const header = await file.slice(0, 8192).text();
-        select.value = matchLyricsFile(file.name, header, choices)?.spotifyId ?? '';
+        id = matchLyricsFile(file.name, header, choices)?.spotifyId ?? '';
       } catch {
         error = 'Couldn’t read this file.';
       }
-    } else select.value = choices[0].spotifyId;
-    if (error) {
-      select.value = 'skip';
-      select.disabled = true;
-    }
+    } else id = choices[0].spotifyId;
+    const entry: typeof rows[number] = { file, id: error ? 'skip' : id, note, error, saved: false };
     row.append(name);
-    if (multiple && !error) row.append(select);
+    if (multiple && !error) {
+      const picker = songPicker(options, file.name, rows.length, id, value => {
+        entry.id = value;
+        entry.error = '';
+        consent.checked = false;
+        validate();
+      });
+      entry.input = picker.input;
+      row.append(picker.element);
+    }
     row.append(note);
     list.append(row);
-    rows.push({ file, select, target, note, error, saved: false });
+    rows.push(entry);
   }
 
   const warning = document.createElement('label');
@@ -69,18 +61,18 @@ export async function previewFiles(files: File[], choices: ImportTarget[], submi
   list.append(warning);
 
   function validate() {
-    const ids = rows.map(row => row.target()?.spotifyId);
+    const ids = rows.map(row => row.id);
     let count = 0;
     let blocked = false;
     let replaces = false;
     for (const row of rows) {
-      const id = row.target()?.spotifyId;
+      const { id } = row;
       let label = '';
       if (row.saved) label = 'Saved';
       else if (row.error) {
         label = row.error;
-        if (id) blocked = true;
-      } else if (row.select.value === 'skip') label = 'Skipped';
+        if (id !== 'skip') blocked = true;
+      } else if (id === 'skip') label = 'Skipped';
       else if (!id) {
         label = 'No unique match. Choose a song or skip.';
         blocked = true;
@@ -101,11 +93,6 @@ export async function previewFiles(files: File[], choices: ImportTarget[], submi
     submit.textContent = count ? `Import ${count} ${count === 1 ? 'file' : 'files'}` : 'Import';
     submit.disabled = blocked || !count || (replaces && !consent.checked);
   }
-  for (const row of rows) row.select.addEventListener('change', () => {
-    consent.checked = false;
-    row.error = '';
-    validate();
-  });
   consent.addEventListener('change', validate);
   validate();
 
@@ -118,14 +105,14 @@ export async function previewFiles(files: File[], choices: ImportTarget[], submi
     submit.disabled = true;
     try {
       for (const row of rows) {
-        const track = row.target();
+        const track = choices.find(choice => choice.spotifyId === row.id);
         if (!track || row.saved) continue;
         try {
           const result = await importLyricsFile(row.file, track.spotifyId, track.durationMs, store);
           if (result.ok) {
             ids.push(track.spotifyId);
             row.saved = true;
-            row.select.disabled = true;
+            if (row.input) row.input.disabled = true;
           } else row.error = result.message;
         } catch {
           row.error = 'Couldn’t save this file. Check your storage.';
