@@ -1135,7 +1135,7 @@ export class LyricsView {
     this.savedScrollTop = pageRoot.scrollTop;
     this.hideHostContent();
     pageRoot.prepend(this.overlay);
-    this.releaseMainGlass = bindGlassControls([this.mainActions.menu, ...this.mainActions.element.querySelectorAll('button')]);
+    this.releaseMainGlass = bindGlassControls([this.mainActions.menu]);
     this.trackPanel.mount();
     this.hostObserver.observe(pageRoot, { childList: true });
     pageRoot.scrollTop = 0;

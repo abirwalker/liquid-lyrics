@@ -326,9 +326,15 @@ try {
   await evaluate(`window.beforeGlassCopy = Spicetify.Player.data;
     Spicetify.Player.data = { ...beforeGlassCopy, item: { uri: 'spotify:track:1234567890123456789012' } }`);
   await until(`!document.querySelector('.ll-main-actions button').hidden`);
+  assert.ok(await evaluate(`(() => {
+    const button = document.querySelector('.ll-main-actions button');
+    const style = getComputedStyle(button);
+    const icon = button.querySelector('svg').getBoundingClientRect();
+    return button.offsetWidth === 32 && button.offsetHeight === 32 && Math.abs(icon.width - 20.8) < .1 &&
+      style.backgroundImage === 'none' && style.boxShadow === 'none' && style.backdropFilter === 'none';
+  })()`), 'main More button keeps its original size and bare icon at rest');
   await evaluate(`document.querySelector('.ll-main-actions button').click()`);
-  await until(`['.ll-main-actions button', '.ll-main-menu'].every(selector =>
-    getComputedStyle(document.querySelector(selector)).backdropFilter.includes('web-glass-lens-'))`);
+  await until(`getComputedStyle(document.querySelector('.ll-main-menu')).backdropFilter.includes('web-glass-lens-')`);
   await evaluate(`document.querySelector('.ll-main-actions button').click()`);
   await until(`document.querySelector('.ll-main-menu').hidden`);
   await mainMenuState(true);
@@ -2053,8 +2059,8 @@ try {
   await evaluate(`${liquidGlassSwitch}.click()`);
   await until(`['.ll-settings-close', '.ll-settings-action:not(:disabled)'].every(selector =>
     getComputedStyle(document.querySelector(selector)).backdropFilter.includes('web-glass-lens-'))`);
-  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-settings-body'), '::-webkit-scrollbar').width`),
-    '12px', 'glass scrollbar keeps a wider drag target around the thumb');
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-settings-body')).scrollbarWidth`),
+    'thin', 'settings keeps the original scrollbar width');
   assert.ok(await evaluate(`localStorage.getItem('liquid-lyrics:liquid-glass') === 'on' && document.documentElement.classList.contains('ll-liquid-glass') && ${sheetGlass}.includes('brightness(0.38)') && !!document.querySelector('.ll-glass-switch') && !!document.querySelector('.ll-glass-segmented')`),
     'turning Liquid Glass on enables clear glass menus, glass switches, and glass segmented controls live');
   // The switch's knob is the slider's lens: a press lifts it clear in place, and the change carries it across.

@@ -352,11 +352,6 @@
   width: 32px;
   height: 32px;
 }
-.ll-liquid-glass .ll-main-actions > button {
-  background: var(--ll-glass-bg);
-  backdrop-filter: var(--ll-glass-filter);
-  box-shadow: var(--ll-glass-shadow);
-}
 /* Beside the title, at the cover's right edge, like the full-screen buttons (.ll-track-actions);
    the title and artist lines keep clear of the 32px button with an 8px gap. */
 .ll-track-panel:has(> .ll-main-actions) { position: relative; }
@@ -599,24 +594,29 @@
   overflow-y: auto;
   padding: 0 26px 12px;
 }
-/* Chromium ignores thumb styling when scrollbar-width or scrollbar-color is non-auto. */
-@media (forced-colors: none) {
-  .ll-liquid-glass :is(.ll-settings-body, .ll-update-notice ul, .ll-lyrics-file, .ll-import-list, .ll-lyrics-paste, .ll-plain-lyrics) {
-    scrollbar-width: auto;
-    scrollbar-color: auto;
-    &::-webkit-scrollbar { width: 12px; height: 12px; }
-    &::-webkit-scrollbar-track, &::-webkit-scrollbar-corner { background: transparent; }
-    &::-webkit-scrollbar-thumb {
-      border: 4px solid transparent;
-      border-radius: 999px;
-      background: rgb(255 255 255 / 32%) padding-box;
-    }
-    &::-webkit-scrollbar-thumb:hover {
-      border-width: 3px;
-      background-color: rgb(255 255 255 / 52%);
-    }
-    &::-webkit-scrollbar-thumb:active { background-color: rgb(255 255 255 / 75%); }
-  }
+:where(.ll-liquid-glass) .ll-settings-body {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 255 255 / 24%) transparent;
+}
+:where(.ll-liquid-glass) .ll-settings-body::-webkit-scrollbar,
+:where(.ll-liquid-glass) .ll-update-notice ul::-webkit-scrollbar {
+  width: 6px;
+}
+:where(.ll-liquid-glass) .ll-settings-body::-webkit-scrollbar-track,
+:where(.ll-liquid-glass) .ll-update-notice ul::-webkit-scrollbar-track {
+  background: transparent;
+}
+:where(.ll-liquid-glass) .ll-settings-body::-webkit-scrollbar-thumb,
+:where(.ll-liquid-glass) .ll-update-notice ul::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgb(255 255 255 / 22%);
+}
+:where(.ll-liquid-glass) .ll-settings-body::-webkit-scrollbar-thumb:hover,
+:where(.ll-liquid-glass) .ll-update-notice ul::-webkit-scrollbar-thumb:hover {
+  background: rgb(255 255 255 / 36%);
+}
+:where(.ll-liquid-glass) :is(.ll-lyrics-file, .ll-import-list, .ll-lyrics-paste, .ll-plain-lyrics) {
+  scrollbar-color: rgb(255 255 255 / 32%) transparent;
 }
 .ll-settings h3 {
   margin: 22px 0 2px;
