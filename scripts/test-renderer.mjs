@@ -1956,6 +1956,13 @@ try {
     await until(`document.querySelector('.ll-lyrics-drop:enabled') !== null`);
     // Intercept only the OS dialog; the app handles the fullscreen transition.
     await evaluate(`(() => {
+      // Chrome can clear fullscreenElement before it dispatches the exit event.
+      window.importExitedFullscreen = false;
+      document.addEventListener('fullscreenchange', function exited() {
+        if (document.fullscreenElement) return;
+        document.removeEventListener('fullscreenchange', exited);
+        window.importExitedFullscreen = true;
+      });
       document.addEventListener('click', function intercept(event) {
         if (!event.target.matches('.ll-lyrics-picker')) return;
         document.removeEventListener('click', intercept, true);
@@ -1963,7 +1970,7 @@ try {
       }, true);
       document.querySelector('.ll-lyrics-drop').click();
     })()`);
-    await until(`!document.fullscreenElement && document.querySelector('.ll-lyrics-file')?.closest('.ll-settings-backdrop')?.parentElement === document.body`);
+    await until(`window.importExitedFullscreen && !document.fullscreenElement && document.querySelector('.ll-lyrics-file')?.closest('.ll-settings-backdrop')?.parentElement === document.body`);
     assert.equal(await evaluate(`fixture.view.getIsVisible() && !document.querySelector('.ll-fullscreen') &&
       !!document.querySelector('#liquid-lyrics-overlay .ll-lyrics-picker, body > .ll-lyrics-picker')`),
       true, 'native chooser returns to main lyrics');
@@ -1980,9 +1987,11 @@ try {
     await evaluate(`document.querySelector('.ll-lyrics-file .ll-settings-close').click()`);
     assert.equal(await evaluate(`fixture.view.getIsVisible() && !document.fullscreenElement && !!document.querySelector('#liquid-lyrics-overlay')`),
       true, 'closing import leaves main lyrics visible');
+    await evaluate('delete window.importExitedFullscreen');
     if (!pick) await evaluate('fixture.view.unmount()');
     await command('Runtime.evaluate',{expression:'fixture.view.enterFullscreen()',userGesture:true});
     await until(`!!document.fullscreenElement?.matches('#liquid-lyrics-overlay')`);
+    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   }
   // Full screen draws only the full-screen element, so a sheet outside it would stay hidden.
   const settingsForming = await evaluate(`(()=>{fixture.setLiquidGlassOn(true);const c=document.querySelector('.ll-fullscreen-exit');c.focus();fixture.openSettings();const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect(),b=c.getBoundingClientRect();return{morphing:s.classList.contains('ll-morphing'),gap:Math.hypot(r.left+r.width/2-b.left-b.width/2,r.top+r.height/2-b.top-b.height/2),offsetTop:s.offsetTop,sheet:[r.left,r.top,r.width,r.height].map(Math.round),control:[b.left,b.top,b.width,b.height].map(Math.round)};})()`);
