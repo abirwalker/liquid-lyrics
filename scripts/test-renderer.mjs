@@ -1323,24 +1323,26 @@ try {
     Spicetify.Platform={History:{push:path=>trackNavigation.push(path)}};`);
   await until(`!document.querySelector('.ll-track-like').hidden`);
   assert.equal(await evaluate(`document.querySelector('.ll-track-like').hidden`),false,'valid track exposes like control');
-  const likeFrames=await sampleFrames(`document.querySelector('.ll-track-like').click()`,
-    `({popping:document.querySelector('.ll-track-like').classList.contains('ll-heart-popping'),
-      particles:document.querySelectorAll('.ll-track-like .ll-heart-fx .ll-heart-particle').length,
-      fading:document.querySelector('.ll-heart-fill').getAnimations().some(animation=>animation.transitionProperty==='opacity')})`,600);
-  assert.equal(await evaluate(`liked && document.querySelector('.ll-track-like').getAttribute('aria-pressed')==='true'`),true,'like control uses Spotify saved state');
-  assert.ok(likeFrames.some(frame=>frame.popping),'liking triggers micro-bounce');
-  assert.ok(likeFrames.some(frame=>frame.particles===7),'liking emits 7 monochrome radial particles');
-  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-track-like svg')).stroke`),'none','liked heart has no extra outline');
-  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-track-like')).backgroundColor`),'rgba(0, 0, 0, 0)','liked heart has no persistent outer circle');
-  assert.ok(likeFrames.some(frame=>frame.fading),'heart fill crossfades without moving the symbol');
-  await until(`!document.querySelector('.ll-track-like').classList.contains('ll-heart-popping') && !document.querySelector('.ll-track-like .ll-heart-fx')`);
-  assert.equal(await evaluate(`document.querySelector('.ll-track-like').classList.contains('ll-heart-popping') || Boolean(document.querySelector('.ll-track-like .ll-heart-fx'))`),false,'like fx cleans up after animation');
-  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-heart-outline')).opacity`),'0','liked heart outline disappears');
-  const unlikeFrames=await sampleFrames(`document.querySelector('.ll-track-like').click()`,`({breaking:document.querySelector('.ll-track-like').classList.contains('ll-heart-breaking'),splits:document.querySelectorAll('.ll-track-like .ll-heart-split').length,particles:document.querySelectorAll('.ll-track-like .ll-heart-particle').length})`,200);
-  assert.equal(await evaluate('liked'),false,'unlike uses same Spotify API');
-  assert.ok(sawFrame(unlikeFrames,{breaking:true,splits:2,particles:6}),`unliking splits heart halves with particle burst: ${JSON.stringify(unlikeFrames.at(-1))}`);
-  await wait(460); await until(`!document.querySelector('.ll-track-like').classList.contains('ll-heart-breaking') && !document.querySelector('.ll-track-like .ll-heart-fx')`);
-  assert.equal(await evaluate(`document.querySelector('.ll-track-like').classList.contains('ll-heart-breaking') || Boolean(document.querySelector('.ll-track-like .ll-heart-fx'))`),false,'unlike fx cleans up after animation');
+  const heartFrame = `(() => {
+    const button = document.querySelector('.ll-track-like');
+    const active = selector => [...button.querySelectorAll(selector)].filter(node => node.getAnimations().length).length;
+    return { pressed: button.getAttribute('aria-pressed'), trace: active('.ll-heart-trace'),
+      blooms: active('.ll-heart-fx > path'), splits: active('.ll-heart-split'), shards: active('.ll-heart-split polygon') };
+  })()`;
+  const saved = { pressed:'true', trace:1, blooms:3, splits:0, shards:0 };
+  const removed = { pressed:'false', trace:0, blooms:0, splits:2, shards:14 };
+  const clickHeart = "document.querySelector('.ll-track-like').click()";
+  const settledHeart = "!document.querySelector('.ll-track-like .ll-heart-fx')";
+  const likeFrames = await sampleFrames(clickHeart, heartFrame, 200);
+  assert.ok(sawFrame(likeFrames, saved), 'saving traces the heart and sends out three smaller hearts');
+  assert.equal(await evaluate('liked'), true, 'like control uses Spotify saved state');
+  await until(settledHeart);
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.ll-heart-outline')).opacity"), '0', 'liked heart outline disappears');
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.ll-track-like')).backgroundColor"), 'rgba(0, 0, 0, 0)', 'liked heart has no persistent outer circle');
+  const unlikeFrames = await sampleFrames(clickHeart, heartFrame, 200);
+  assert.ok(sawFrame(unlikeFrames, removed), 'removing splits the heart into two halves and fourteen shards');
+  assert.equal(await evaluate('liked'), false, 'unlike uses same Spotify API');
+  await until(settledHeart);
   await command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
   await evaluate(`document.querySelector('.ll-track-like').click()`);
   await wait(35);
@@ -1352,12 +1354,12 @@ try {
   assert.equal(await evaluate(`liked && document.querySelector('.ll-track-like').getAttribute('aria-pressed')==='true'`),false,'sync mock reset to unliked');
   const asyncLikeFrames=await sampleFrames(`window.__syncToggle = Spicetify.Player.toggleHeart;
     Spicetify.Player.toggleHeart = () => { const next = !liked; setTimeout(() => { liked = next; }, 120); };
-    document.querySelector('.ll-track-like').click()`,`({pressed:document.querySelector('.ll-track-like').getAttribute('aria-pressed'),popping:document.querySelector('.ll-track-like').classList.contains('ll-heart-popping'),splits:document.querySelectorAll('.ll-track-like .ll-heart-split').length,particles:document.querySelectorAll('.ll-track-like .ll-heart-particle').length})`,200);
-  assert.ok(sawFrame(asyncLikeFrames,{pressed:'true',popping:true,splits:0,particles:7}),`async toggleHeart plays like fx immediately instead of inverted unheart: ${JSON.stringify(asyncLikeFrames.at(-1))}`);
+    ${clickHeart}`, heartFrame, 200);
+  assert.ok(sawFrame(asyncLikeFrames, saved), 'save motion starts before Spotify confirms');
   await until('liked === true');
-  const asyncUnlikeFrames=await sampleFrames(`document.querySelector('.ll-track-like').click()`,`({pressed:document.querySelector('.ll-track-like').getAttribute('aria-pressed'),breaking:document.querySelector('.ll-track-like').classList.contains('ll-heart-breaking'),splits:document.querySelectorAll('.ll-track-like .ll-heart-split').length,particles:document.querySelectorAll('.ll-track-like .ll-heart-particle').length})`,200);
-  assert.ok(sawFrame(asyncUnlikeFrames,{pressed:'false',breaking:true,splits:2,particles:6}),`async toggleHeart plays unheart split fx immediately on unlike: ${JSON.stringify(asyncUnlikeFrames.at(-1))}`);
-  await wait(460);
+  const asyncUnlikeFrames = await sampleFrames(clickHeart, heartFrame, 200);
+  assert.ok(sawFrame(asyncUnlikeFrames, removed), 'a quick reversal cancels the bloom before scattering');
+  await until(settledHeart);
   await evaluate(`Spicetify.Player.toggleHeart = window.__syncToggle; delete window.__syncToggle;`);
   const menuGap = `(()=>{const m=document.querySelector('.ll-track-menu').getBoundingClientRect(),b=document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').getBoundingClientRect();return Math.hypot(m.left+m.width/2-b.left-b.width/2,m.top+m.height/2-b.top-b.height/2);})()`;
   const menuSettled = `(()=>{const m=document.querySelector('.ll-track-menu');return !m.classList.contains('ll-morphing')&&m.style.clipPath===''&&m.style.translate==='';})()`;
