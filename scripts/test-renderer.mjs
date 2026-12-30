@@ -2190,6 +2190,8 @@ try {
     'kimi', 'changing romanization position rebuilds romanized lyrics');
   // The chosen position is a white pill that slides between the labels as the slider's lens when Liquid Glass is on.
   await evaluate(`fixture.setLiquidGlassOn(true)`);
+  // GlassSegmented attaches the face synchronously but draws its first inset on the next frame.
+  await until(`document.querySelector('.ll-glass-segmented .ll-segmented-face')?.style.clipPath.startsWith('inset(')`);
   const pillState = `(()=>{const g=document.querySelector('.ll-glass-segmented'),f=g.querySelector('.ll-segmented-face'),l=g.querySelector('.ll-glass-thumb'),m=/inset\\(([-\\d.]+)px ([-\\d.]+)px ([-\\d.]+)px ([-\\d.]+)px/.exec(f.style.clipPath),w=g.offsetWidth,left=+m[4],right=w-+m[2];return{center:(left+right)/2,width:right-left,lift:Number(l.style.getPropertyValue('--ll-thumb-lift')),lens:Number(l.style.opacity),face:Number(f.style.getPropertyValue('--ll-face'))};})()`;
   const cellOf = label => `(b=>({center:b.offsetLeft+b.offsetWidth/2,width:b.offsetWidth}))([...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent===${JSON.stringify(label)}))`;
   const [above, below] = [await evaluate(cellOf('Above')), await evaluate(cellOf('Below'))];
