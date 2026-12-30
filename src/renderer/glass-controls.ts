@@ -3,18 +3,14 @@ import { GlassPress } from './glass-press';
 import { LiveGlass } from './live-glass';
 
 // Keep the classic controls free of extra filters and pointer listeners.
-export function bindGlassControls(surfaces: HTMLElement[], buttons: HTMLButtonElement[] = []) {
+export function bindGlassControls(surfaces: HTMLElement[]) {
   let glass: LiveGlass | undefined;
-  let press: GlassPress | undefined;
   function sync(enabled: boolean) {
     if (enabled) {
       glass ??= new LiveGlass(surfaces);
-      if (buttons.length) press ??= new GlassPress(buttons);
     } else {
       glass?.dispose();
-      press?.dispose();
       glass = undefined;
-      press = undefined;
     }
   }
   sync(isLiquidGlassOn());
@@ -26,14 +22,24 @@ export function bindGlassControls(surfaces: HTMLElement[], buttons: HTMLButtonEl
 }
 
 export function sheetGlass(sheet: HTMLElement, thumbs: HTMLElement[] = []) {
-  const glass = new LiveGlass([sheet, ...thumbs]);
   const buttons = [...sheet.querySelectorAll<HTMLButtonElement>(
     '.ll-settings-close, .ll-update-close, .ll-settings-action, .ll-update-done',
   )];
-  const unbind = bindGlassControls(buttons, buttons);
+  // Share one read/write pass so button measurements don't flush the sheet's lighting changes.
+  let glass: LiveGlass;
+  let press: GlassPress | undefined;
+  function sync(enabled: boolean) {
+    glass?.dispose();
+    press?.dispose();
+    press = enabled ? new GlassPress(buttons) : undefined;
+    glass = new LiveGlass([sheet, ...thumbs], enabled ? buttons : []);
+  }
+  const unsubscribe = onLiquidGlassChange(sync);
+  sync(isLiquidGlassOn());
   return {
     dispose() {
-      unbind();
+      unsubscribe();
+      press?.dispose();
       glass.dispose();
     },
   };

@@ -388,7 +388,7 @@ export function isSettingsOpen(): boolean {
  */
 export function openSettings(actions: SettingsActions, from?: Origin): void {
   if (current) {
-    current.sheet.querySelector<HTMLElement>('.ll-settings-close')?.focus({ preventScroll: true });
+    current.sheet.querySelector<HTMLElement>('#ll-settings-title')?.focus({ preventScroll: true });
     return;
   }
   closing?.finish();
@@ -403,6 +403,7 @@ export function openSettings(actions: SettingsActions, from?: Origin): void {
 
   const title = document.createElement('h2');
   title.id = 'll-settings-title';
+  title.tabIndex = -1;
   title.textContent = 'Settings';
   const close = closeButton();
 
@@ -508,7 +509,8 @@ export function openSettings(actions: SettingsActions, from?: Origin): void {
     sheet.classList.add('ll-grows');
     morph.open(from ?? controlOrigin(returnFocus));
   }
-  close.focus({ preventScroll: true });
+  // Announce the dialog without highlighting Close as if the user had tabbed to it.
+  title.focus({ preventScroll: true });
 }
 
 function controlOrigin(control: HTMLElement | null): Origin | null {

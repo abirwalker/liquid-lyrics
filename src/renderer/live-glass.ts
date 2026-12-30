@@ -5,6 +5,8 @@ import { isLiquidGlassOn, onLiquidGlassChange } from '../storage/experiments';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Beyond this distance the pointer no longer brightens a surface's rim.
 const LIGHT_REACH_PX = 260;
+// Match the sheet button ::before rules in fullscreen.css. Idle rims are entirely CSS.
+const ACTIVE_BUTTON = ':not(.ll-settings-action-primary, [data-confirm], :disabled):is(:hover, :focus-visible, .ll-pressing)';
 // Classic v1.5.0 SVG lens safety limits matching @abirwalker/web-glass's Lenses.
 const MAX_LENS_AREA = 1_048_576;
 const MAX_LENS_SIDE = 4096;
@@ -56,6 +58,7 @@ export class LiveGlass {
   private readonly classicSvg = document.createElementNS(SVG_NS, 'svg');
   private readonly classicLenses = new Map<string, { url: string; filter: SVGFilterElement }>();
   private readonly boxes = new WeakMap<HTMLElement, ResizeObserverSize>();
+  private readonly visible: HTMLElement[] = [];
   private readonly suspended = new Set<HTMLElement>();
   private readonly resize = new ResizeObserver(entries => {
     for (const entry of entries) {
@@ -76,13 +79,30 @@ export class LiveGlass {
   private readonly surfaces: HTMLElement[];
   private readonly stopExperiment: () => void;
 
-  constructor(surfaces: HTMLElement[]) {
-    this.surfaces = surfaces;
+  private readonly buttons: Set<HTMLElement>;
+  private readonly buttonChanges?: MutationObserver;
+
+  constructor(surfaces: HTMLElement[], buttons: HTMLButtonElement[] = []) {
+    this.surfaces = [...surfaces, ...buttons];
+    this.buttons = new Set<HTMLElement>(buttons);
+    if (buttons.length) {
+      // A held press can leave the button, and confirmation/disabled state can
+      // change under a stationary pointer without a resize or a new pointerenter.
+      this.buttonChanges = new MutationObserver(records => {
+        for (const record of records) this.activateButton(record.target as HTMLElement);
+      });
+      for (const button of buttons) {
+        this.buttonChanges.observe(button, { attributeFilter: ['class', 'disabled', 'data-confirm'] });
+        button.addEventListener('pointerenter', this.onButtonInteraction);
+        button.addEventListener('focus', this.onButtonInteraction);
+        button.addEventListener('keydown', this.onButtonInteraction);
+      }
+    }
     this.classicSvg.setAttribute('aria-hidden', 'true');
     this.classicSvg.setAttribute('width', '0');
     this.classicSvg.setAttribute('height', '0');
     this.classicSvg.style.cssText = 'position:absolute;pointer-events:none';
-    for (const surface of surfaces) this.resize.observe(surface);
+    for (const surface of this.surfaces) this.resize.observe(surface);
     document.addEventListener('pointermove', this.onPointerMove, { passive: true });
     document.addEventListener('pointerout', this.onPointerOut, { passive: true });
     this.stopExperiment = onLiquidGlassChange(() => this.refresh());
@@ -108,9 +128,14 @@ export class LiveGlass {
   private syncLenses() {
     const on = isLiquidGlassOn();
     const usedClassic = new Set<string>();
+    this.visible.length = 0;
     for (const surface of this.surfaces) {
       if (!surface.isConnected) {
         this.boxes.delete(surface);
+        continue;
+      }
+      if (this.buttons.has(surface) && !surface.matches(ACTIVE_BUTTON)) {
+        if (surface.style.getPropertyValue('--ll-lens')) surface.style.removeProperty('--ll-lens');
         continue;
       }
       this.measureSurface(surface, on, usedClassic);
@@ -122,6 +147,17 @@ export class LiveGlass {
       this.webLenses.dispose();
       this.sweepClassic(usedClassic);
     }
+  }
+
+  private onButtonInteraction = (event: Event) => {
+    this.activateButton(event.currentTarget as HTMLElement);
+  };
+
+  private activateButton(button: HTMLElement) {
+    // Reuse the lens until the next resize sweep. First interaction measures
+    // only this button, without revisiting the sheet or any slider thumbs.
+    if (this.disposed || !button.isConnected || this.visible.includes(button) || !button.matches(ACTIVE_BUTTON)) return;
+    this.measureSurface(button, true, new Set());
   }
 
   /** Suspends per-frame pointer highlight writes for surfaces handled by WebGL2, keeping cached --ll-lens ready for fallback. */
@@ -148,6 +184,7 @@ export class LiveGlass {
       target.style.removeProperty('--ll-lens');
       return;
     }
+    this.visible.push(target);
     // Prefer borderBoxSize when fresh to preserve fractional CSS pixels without reading transforms.
     const box = this.boxes.get(target);
     const freshBox = box && Math.abs(box.inlineSize - offsetW) <= 1 && Math.abs(box.blockSize - offsetH) <= 1 ? box : undefined;
@@ -178,6 +215,12 @@ export class LiveGlass {
     this.stopExperiment();
     cancelAnimationFrame(this.frame);
     this.resize.disconnect();
+    this.buttonChanges?.disconnect();
+    for (const button of this.buttons) {
+      button.removeEventListener('pointerenter', this.onButtonInteraction);
+      button.removeEventListener('focus', this.onButtonInteraction);
+      button.removeEventListener('keydown', this.onButtonInteraction);
+    }
     document.removeEventListener('pointermove', this.onPointerMove);
     document.removeEventListener('pointerout', this.onPointerOut);
     this.webLenses.dispose();
@@ -218,21 +261,22 @@ export class LiveGlass {
   };
 
   private schedule() {
-    if (!this.frame) this.frame = requestAnimationFrame(this.paint);
+    if (!this.frame && (!this.pointerInside || this.visible.length)) this.frame = requestAnimationFrame(this.paint);
   }
 
   private paint = () => {
     this.frame = 0;
     if (!this.pointerInside) {
       for (const surface of this.surfaces) {
-        if (this.suspended.has(surface)) continue;
+        if (this.suspended.has(surface) || this.buttons.has(surface)) continue;
         surface.style.removeProperty('--ll-light-angle');
         surface.style.removeProperty('--ll-light');
       }
       return;
     }
-    const active = this.surfaces.filter(
-      surface => !this.suspended.has(surface) && surface.dataset.webGlassThumb !== 'webgl2',
+    const active = this.visible.filter(
+      surface => !this.suspended.has(surface) && surface.dataset.webGlassThumb !== 'webgl2' &&
+        (!this.buttons.has(surface) || surface.matches(ACTIVE_BUTTON)),
     );
     if (!active.length) return;
     // All reads before any write: interleaving them forces a style and layout pass per surface.

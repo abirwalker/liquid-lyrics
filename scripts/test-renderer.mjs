@@ -1507,8 +1507,13 @@ try {
   assert.equal(await evaluate(`document.querySelector('.ll-track-feedback').getAttribute('role')`),'status','copy confirmation is announced without moving focus');
   await wait(180);
   await writeFile(resolve(out,'track-copy-feedback.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  await evaluate(`navigator.clipboard.writeText=()=>new Promise(resolve=>{window.resolveSecondCopy=resolve;});
+    document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();
+    [...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent==='Copy Song Link').click();`);
   await wait(2400); await until(`document.querySelector('.ll-track-feedback').hidden`);
   assert.equal(await evaluate(`document.querySelector('.ll-track-feedback').hidden`),true,'copy confirmation expires inside full screen');
+  await evaluate('resolveSecondCopy()');
+  assert.equal(await evaluate(`document.querySelector('.ll-track-feedback').hidden`),false,'previous confirmation expiring keeps a pending copy valid');
   await evaluate(`fixture.setLiquidGlassOn(true); navigator.clipboard.writeText=async()=>{throw new Error('Clipboard denied');};
     document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();
     [...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent==='Copy Song Link').click();`);
@@ -2034,11 +2039,28 @@ try {
   // Full screen draws only the full-screen element, so a sheet outside it would stay hidden.
   const settingsForming = await evaluate(`(()=>{fixture.setLiquidGlassOn(true);const c=document.querySelector('.ll-fullscreen-exit');c.focus();fixture.openSettings();const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect(),b=c.getBoundingClientRect();return{morphing:s.classList.contains('ll-morphing'),gap:Math.hypot(r.left+r.width/2-b.left-b.width/2,r.top+r.height/2-b.top-b.height/2),offsetTop:s.offsetTop,sheet:[r.left,r.top,r.width,r.height].map(Math.round),control:[b.left,b.top,b.width,b.height].map(Math.round)};})()`);
   assert.ok(settingsForming.morphing && settingsForming.gap < 2, `settings grow out of the control that opened them: ${JSON.stringify(settingsForming)}`);
+  const idleAction = `(() => {
+    const button = document.querySelector('.ll-settings-action:not(:disabled)');
+    const rim = getComputedStyle(button, '::before');
+    return [getComputedStyle(button).backdropFilter, rim.backdropFilter, rim.boxShadow];
+  })()`;
+  const openingRim = await evaluate(idleAction);
   await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
+  assert.deepEqual(await evaluate(idleAction), openingRim, 'idle button rim stays stable when settings finishes opening');
+  assert.deepEqual(openingRim.slice(0, 2), ['none', 'none'], 'idle actions do not refract the changing sheet backdrop');
   const settingsSettled = await evaluate(`(()=>{const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect();return{offsetTop:s.offsetTop,centerGap:Math.abs(r.top+r.height/2-innerHeight/2),hasSurface:!!document.querySelector('.ll-morph-surface')};})()`);
   assert.ok(settingsSettled.offsetTop === settingsForming.offsetTop && settingsSettled.centerGap < 2 && !settingsSettled.hasSurface,
     `settings stay centered with zero vertical shift after opening: ${JSON.stringify({ settingsForming, settingsSettled })}`);
   assert.equal(await evaluate("document.fullscreenElement.contains(document.querySelector('.ll-settings-backdrop'))"),true,'settings open on top of full screen');
+  assert.ok(await evaluate(`document.activeElement.id === 'll-settings-title' &&
+    getComputedStyle(document.querySelector('.ll-settings-close')).outlineStyle === 'none'`),
+    'opening settings leaves the close button without a focus ring after the glass settles');
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  assert.ok(await evaluate(`document.activeElement.matches('.ll-settings-close:focus-visible') &&
+    getComputedStyle(document.activeElement).outlineStyle === 'solid' &&
+    document.activeElement.style.getPropertyValue('--ll-lens').includes('web-glass-lens-') &&
+    getComputedStyle(document.activeElement, '::before').backdropFilter.includes('web-glass-lens-')`), 'Tab visibly focuses Close and activates its glass lens');
   await evaluate('document.exitFullscreen()');
   await wait(200); await until(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`),true,'browser exit restores main view');
@@ -2056,9 +2078,24 @@ try {
   assert.equal(await evaluate(`[...document.querySelectorAll('.ll-settings-label')].some(l => l.textContent === 'Glass pop-out menus' || l.textContent === 'Clear glass menus')`), false, 'separate pop-out and clear glass switches are replaced by the single Liquid Glass switch');
   assert.ok(await evaluate(`${liquidGlassSwitch}.getAttribute('aria-checked') === 'false' && ${sheetGlass}.includes('brightness(0.9)') && !document.querySelector('.ll-glass-switch') && !document.querySelector('.ll-glass-segmented')`),
     'Liquid Glass is off by default with classic grey glass and plain controls');
+  await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await evaluate(`${liquidGlassSwitch}.click()`);
-  await until(`['.ll-settings-close', '.ll-settings-action:not(:disabled)'].every(selector =>
-    getComputedStyle(document.querySelector(selector)).backdropFilter.includes('web-glass-lens-'))`);
+  await until(`${sheetGlass}.includes('web-glass-lens-')`);
+  const settingsClose = await evaluate(`(() => {
+    const r = document.querySelector('.ll-settings-close').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  await command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...settingsClose });
+  await until(`(() => {
+    const b = document.querySelector('.ll-settings-close');
+    return b.style.getPropertyValue('--ll-lens').includes('web-glass-lens-') &&
+      getComputedStyle(b, '::before').backdropFilter.includes('web-glass-lens-') &&
+      Number(b.style.getPropertyValue('--ll-light')) > 0;
+  })()`);
+  const noButtonGlass = `b => ['--ll-lens', '--ll-light', '--ll-light-angle', '--ll-px', '--ll-py']
+    .every(name => !b.style.getPropertyValue(name))`;
+  assert.ok(await evaluate(`[...document.querySelectorAll('.ll-settings-action')].every(${noButtonGlass})`),
+    'hovering Close leaves idle Settings actions without lenses or pointer lighting');
   assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-settings-body')).scrollbarWidth`),
     'thin', 'settings keeps the original scrollbar width');
   assert.ok(await evaluate(`localStorage.getItem('liquid-lyrics:liquid-glass') === 'on' && document.documentElement.classList.contains('ll-liquid-glass') && ${sheetGlass}.includes('brightness(0.38)') && !!document.querySelector('.ll-glass-switch') && !!document.querySelector('.ll-glass-segmented')`),
@@ -2094,7 +2131,9 @@ try {
   await evaluate('fixture.openSettings()');
   await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
   await evaluate(`${liquidGlassSwitch}.click()`);
-  assert.equal(await evaluate(`document.querySelector('.ll-settings-close').style.getPropertyValue('--ll-lens')`), '', 'classic mode releases action lenses');
+  assert.ok(await evaluate(`!document.querySelector('.ll-settings .ll-glass-press') &&
+    [...document.querySelectorAll('.ll-settings-close, .ll-settings-action')].every(${noButtonGlass})`),
+    'classic mode releases button lenses, lighting and press behavior');
   assert.ok(await evaluate(`localStorage.getItem('liquid-lyrics:liquid-glass') === 'off' && !document.documentElement.classList.contains('ll-liquid-glass') && ${sheetGlass}.includes('brightness(0.9)') && !document.querySelector('.ll-glass-switch') && !document.querySelector('.ll-glass-segmented')`),
     'turning Liquid Glass off restores classic grey glass and plain controls live');
   await evaluate('fixture.closeSettings()');

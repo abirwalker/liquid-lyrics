@@ -10,7 +10,7 @@ export interface LyricsFileSheetOptions {
   choices: ImportTarget[];
   files: File[];
   beforePick?(): void;
-  saved(ids: string[]): void;
+  saved(ids: string[], partial: boolean): void;
   remove(): Promise<void>;
 }
 
@@ -194,18 +194,19 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
   submit.addEventListener('click', () => void run(async () => {
     if (preview) {
       const { ids, failed } = await preview.save();
-      if (ids.length) options.saved(ids);
+      if (ids.length) options.saved(ids, failed);
       if (!failed) dismiss();
       else {
         if (ids.includes(target.spotifyId)) showCurrent((await lyricsFiles.get(target.spotifyId))?.name ?? null);
         currentRow.hidden = true;
-        showError('Check the marked files. Saved files won’t be imported again.');
+        const saved = ids.length ? `Saved lyrics for ${ids.length} ${ids.length === 1 ? 'song' : 'songs'}. ` : '';
+        showError(`${saved}Check the marked files. Saved files won’t be imported again.`);
       }
       return;
     }
     const result = await importPastedLyrics(paste.value, target.spotifyId, target.durationMs);
     if (!result.ok) return showError(result.message);
-    options.saved([target.spotifyId]);
+    options.saved([target.spotifyId], false);
     dismiss();
   }));
   remove.addEventListener('click', () => void run(async () => {

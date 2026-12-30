@@ -216,6 +216,10 @@ export class TrackActions {
 
   clearFeedback() {
     ++this.copyRequest;
+    this.hideFeedback();
+  }
+
+  private hideFeedback() {
     this.feedbackExit?.cancel();
     clearTimeout(this.feedbackTimer);
     this.feedback.hidden = true;
@@ -242,7 +246,7 @@ export class TrackActions {
       this.feedbackExit = this.feedback.animate([{ opacity: 1 }, { opacity: 0 }],
         { delay: 2320, duration: 180, easing: 'ease-in', fill: 'forwards' });
     }
-    this.feedbackTimer = setTimeout(() => this.clearFeedback(), 2500);
+    this.feedbackTimer = setTimeout(() => this.hideFeedback(), 2500);
   }
 
   // `shrink` is false when the menu hands over to a panel that grows out of it, so it vanishes in place.
