@@ -1941,6 +1941,12 @@ try {
   await command('Runtime.evaluate',{expression:'fixture.view.enterFullscreen()',userGesture:true});
   await wait(400); await until(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`);
   assert.equal(await evaluate(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`),true,'real browser fullscreen enters on user activation');
+  // Rapid exit followed immediately by re-enter must not let the stale exit fullscreenchange kill the new session.
+  await command('Runtime.evaluate',{expression:'fixture.view.exitFullscreen(true); fixture.view.enterFullscreen();',userGesture:true});
+  await wait(350);
+  await until(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay')`);
+  assert.equal(await evaluate(`document.fullscreenElement===document.querySelector('#liquid-lyrics-overlay') && !!document.querySelector('#liquid-lyrics-overlay.ll-fullscreen')`),
+    true, 'rapid exit and immediate re-enter keeps browser fullscreen active');
   await evaluate('fixture.openImport()');
   await until(`!!document.querySelector('.ll-lyrics-drop:enabled')`);
   await evaluate(`document.querySelector('.ll-lyrics-paste').focus()`);
@@ -2000,7 +2006,8 @@ try {
   const settingsSettled = await evaluate(`(()=>{const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect();return{offsetTop:s.offsetTop,centerGap:Math.abs(r.top+r.height/2-innerHeight/2),hasSurface:!!document.querySelector('.ll-morph-surface')};})()`);
   assert.ok(settingsSettled.offsetTop === settingsForming.offsetTop && settingsSettled.centerGap < 2 && !settingsSettled.hasSurface,
     `settings stay centered with zero vertical shift after opening: ${JSON.stringify({ settingsForming, settingsSettled })}`);
-  assert.equal(await evaluate("document.fullscreenElement.contains(document.querySelector('.ll-settings-backdrop'))"),true,'settings open on top of full screen');
+  const settingsOnTop = await evaluate(`(()=>{const f=document.fullscreenElement,b=document.querySelector('.ll-settings-backdrop');return{contains:!!f?.contains(b),fullscreenId:f?.id??null,backdropParent:b?.parentElement?.id||b?.parentElement?.tagName||null,hasFullscreenClass:!!document.querySelector('#liquid-lyrics-overlay.ll-fullscreen')};})()`);
+  assert.ok(settingsOnTop.contains, `settings open on top of full screen: ${JSON.stringify(settingsOnTop)}`);
   await evaluate('document.exitFullscreen()');
   await wait(200); await until(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`),true,'browser exit restores main view');
