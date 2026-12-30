@@ -2,6 +2,7 @@ import type { ImportTarget } from '../lyrics/import-targets';
 import { lyricsFiles } from '../storage/lyrics-files';
 import { importPastedLyrics, pickLyricsFiles } from './lyrics-file';
 import { previewFiles } from './lyrics-file-preview';
+import { songArtwork } from './import-song-picker';
 import { LiveGlass } from './live-glass';
 import { mountSheet } from './sheet-host';
 
@@ -51,14 +52,8 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
   title.textContent = 'Add lyrics';
   const song = document.createElement('div');
   song.className = 'll-lyrics-file-song';
-  const artwork = target.imageUri?.replace(/^spotify:image:/, 'https://i.scdn.co/image/');
-  if (artwork && /^https:\/\/i\.scdn\.co\/image\/[\da-z]+$/i.test(artwork)) {
-    const cover = document.createElement('img');
-    cover.alt = '';
-    cover.onerror = () => cover.remove();
-    cover.src = artwork;
-    song.append(cover);
-  }
+  const cover = songArtwork(target.imageUri);
+  if (cover) song.append(cover);
   const details = document.createElement('div');
   const name = document.createElement('strong');
   name.textContent = target.song;
@@ -83,10 +78,19 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
   const drop = document.createElement('button');
   drop.type = 'button';
   drop.className = 'll-lyrics-drop';
+  drop.innerHTML = `<svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" fill="none"
+    stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 19v4a4 4 0 0 0 4 4h16a4 4 0 0 0 4-4v-4"/>
+    <path class="ll-drop-arrow" d="M16 20V5m-6 6 6-6 6 6"/>
+  </svg>`;
   const dropTitle = document.createElement('strong');
-  dropTitle.textContent = 'Drop lyrics files here';
   const dropHint = document.createElement('span');
-  dropHint.textContent = 'or click to choose one or more files';
+  function setDragging(active: boolean) {
+    drop.classList.toggle('ll-lyrics-drop-active', active);
+    dropTitle.textContent = active ? 'Release to add lyrics' : 'Drop lyrics files here';
+    dropHint.textContent = active ? 'You can review the files before saving' : 'or click to choose files';
+  }
+  setDragging(false);
   const formats = document.createElement('span');
   formats.className = 'll-lyrics-drop-formats';
   formats.textContent = 'TTML, LRC, SRT, WebVTT, YRC, QRC, LYS or text';
@@ -141,7 +145,7 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
       if (!closed) {
         setBusy(false);
         if (!card.contains(document.activeElement)) {
-          const first = preview?.list.querySelector<HTMLElement>('select:enabled, label:not([hidden]) input');
+          const first = preview?.list.querySelector<HTMLElement>('[role="combobox"]:enabled, label:not([hidden]) input');
           (preview ? first ?? (submit.disabled ? cancel : submit) : drop).focus({ preventScroll: true });
         }
       }
@@ -219,13 +223,12 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
   const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false;
   backdrop.addEventListener('dragenter', event => {
     if (!hasFiles(event)) return;
-    dragDepth++;
-    drop.classList.add('ll-lyrics-drop-active');
+    if (++dragDepth === 1) setDragging(true);
   });
   backdrop.addEventListener('dragleave', event => {
     if (!hasFiles(event)) return;
     dragDepth = Math.max(0, dragDepth - 1);
-    if (!dragDepth) drop.classList.remove('ll-lyrics-drop-active');
+    if (!dragDepth) setDragging(false);
   });
   backdrop.addEventListener('dragover', event => {
     if (!hasFiles(event)) return;
@@ -237,14 +240,16 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     event.stopPropagation();
     event.preventDefault();
     dragDepth = 0;
-    drop.classList.remove('ll-lyrics-drop-active');
+    setDragging(false);
     const files = Array.from(event.dataTransfer?.files ?? []);
     if (preview) return showError('Go back to choose different files.');
     if (files.length) void run(() => review(files));
   });
 
+  const openPicker = () => preview?.list.querySelector<HTMLInputElement>('input[aria-expanded="true"]');
   const onKey = (event: KeyboardEvent) => {
     if (event.key === 'Escape') {
+      if (event.isComposing || openPicker()) return;
       event.stopPropagation();
       event.preventDefault();
       if (!busy) dismiss();
@@ -252,7 +257,7 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     }
     if (event.key !== 'Tab') return;
     event.stopPropagation();
-    const focusable = [...card.querySelectorAll<HTMLElement>(':is(button, textarea, select, input):not(:disabled)')]
+    const focusable = [...card.querySelectorAll<HTMLElement>(':is(button, textarea, input):not(:disabled)')]
       .filter(element => element.getClientRects().length);
     const index = focusable.indexOf(document.activeElement as HTMLElement);
     if (index < 0 || (event.shiftKey && index === 0) || (!event.shiftKey && index === focusable.length - 1)) {
@@ -262,7 +267,7 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
   };
 
   let pressedBackdrop = false;
-  backdrop.addEventListener('pointerdown', event => { pressedBackdrop = event.target === backdrop; });
+  backdrop.addEventListener('pointerdown', event => { pressedBackdrop = event.target === backdrop && !openPicker(); });
   backdrop.addEventListener('click', event => {
     if (pressedBackdrop && event.target === backdrop && !busy) dismiss();
   });
@@ -273,6 +278,7 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
     if (closed) return;
     closed = true;
     if (current === dismiss) current = null;
+    openPicker()?.blur();
     glass.dispose();
     document.removeEventListener('keydown', onKey, true);
     unmount();

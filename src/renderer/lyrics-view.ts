@@ -7,6 +7,7 @@ import { isAutoRomanizeOn, romanizationDisplay, type RomanizationDisplay } from 
 import { getSongwriters, isRecord } from '../types/types';
 import { TrackPanel } from './track-panel';
 import { FullscreenControls } from './fullscreen-controls';
+import type { Origin } from './glass-morph';
 import { TrackActions, type InstrumentalToggle, type LyricsFileMenu } from './track-actions';
 import { getNoLyricsMessage, resetNoLyricsMessage } from '../storage/no-lyrics';
 import { logger } from '../utils/logger';
@@ -481,7 +482,7 @@ export interface LyricsViewCallbacks {
   onClose: () => void;
   onVisibilityChange: (visible: boolean) => void;
   /** Without it, the full-screen menu has no Settings item. */
-  onOpenSettings?: () => void;
+  onOpenSettings?: (from?: Origin) => void;
   /** A lyrics file dropped on the view; without it, dropping a file does nothing. */
   onDropFiles?: (files: File[]) => void;
 }
@@ -1052,6 +1053,7 @@ export class LyricsView {
     this.fullscreenControls.trackActions.openSettings = this.callbacks.onOpenSettings ?? null;
     this.trackPanel.element.append(this.fullscreenControls.element);
     this.overlay.append(this.fullscreenControls.exitButton, this.fullscreenControls.volume, this.fullscreenControls.trackActions.feedback);
+    this.fullscreenControls.mountGlass(this.overlay, this.background);
     this.player.setReadingPosition(LYRIC_ALIGN_POSITION);
     this.fullscreenControls.update();
     document.addEventListener('fullscreenchange', this.onFullscreenChange);

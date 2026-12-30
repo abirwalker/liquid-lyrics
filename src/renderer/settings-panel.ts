@@ -7,6 +7,10 @@ import {
   isAutoRomanizeOn, isRomanizationOn, isRomanizationSwapped, romanizationPosition,
   setAutoRomanizeOn, setJapaneseDictPromptDeclined, setRomanizationOn, setRomanizationPosition, setRomanizationSwapped,
 } from '../storage/romanization-setting';
+import { isLiquidGlassOn, onLiquidGlassChange, setLiquidGlassOn } from '../storage/experiments';
+import { GlassMorph, originOf, type Origin } from './glass-morph';
+import { GlassSegmented } from './glass-segmented';
+import { GlassSwitch } from './glass-switch';
 import { LiveGlass } from './live-glass';
 import { mountSheet } from './sheet-host';
 
@@ -22,7 +26,8 @@ export interface SettingsActions {
   version: string;
   /** Fetches the playing song's lyrics again, once its saved copy or mark is gone. */
   reloadLyrics(): void;
-  showWhatsNew(): void;
+  /** Shows the update notes, growing out of `from` when given. */
+  showWhatsNew(from?: Origin): void;
   /** Shows the current lyrics again with the new romanization setting. */
   applyRomanization(): void;
   /** Clears in-memory auto-romanization when the local Japanese dictionary is removed. */
@@ -32,6 +37,8 @@ export interface SettingsActions {
 }
 
 let current: { sheet: HTMLElement; close: () => void } | null = null;
+// A sheet still shrinking away after it closed. Opening another ends it at once, so only one is on screen.
+let closing: GlassMorph | null = null;
 
 function playingSpotifyId(): string | undefined {
   const uri = globalThis.Spicetify?.Player.data?.item?.uri;
@@ -178,12 +185,24 @@ function lyricsFileRows(actions: SettingsActions, dismiss: () => void): HTMLElem
   return [song.row, all.row];
 }
 
-function switchControl(isOn: () => boolean, setOn: (on: boolean) => void): HTMLButtonElement {
+interface GlassControl {
+  setEnabled(on: boolean): void;
+  dispose(): void;
+}
+
+type RegisterGlass = (control: GlassControl, thumb: HTMLElement) => void;
+
+function switchControl(isOn: () => boolean, setOn: (on: boolean) => void, registerGlass: RegisterGlass): HTMLButtonElement {
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.className = 'll-settings-switch';
   toggle.setAttribute('role', 'switch');
-  const show = () => toggle.setAttribute('aria-checked', String(isOn()));
+  const knob = new GlassSwitch(toggle, isLiquidGlassOn());
+  registerGlass(knob, knob.element);
+  const show = () => {
+    toggle.setAttribute('aria-checked', String(isOn()));
+    knob.set(isOn());
+  };
   show();
   toggle.addEventListener('click', () => {
     setOn(!isOn());
@@ -192,7 +211,7 @@ function switchControl(isOn: () => boolean, setOn: (on: boolean) => void): HTMLB
   return toggle;
 }
 
-function romanizationRows(actions: SettingsActions, onCleanup: (fn: () => void) => void): HTMLElement[] {
+function romanizationRows(actions: SettingsActions, onCleanup: (fn: () => void) => void, registerGlass: RegisterGlass): HTMLElement[] {
   const positions = document.createElement('div');
   positions.className = 'll-settings-segmented';
   positions.setAttribute('role', 'group');
@@ -209,20 +228,22 @@ function romanizationRows(actions: SettingsActions, onCleanup: (fn: () => void) 
     return { position, button };
   });
   positions.append(...options.map(option => option.button));
+  const pill = new GlassSegmented(positions, options.map(option => option.button), isLiquidGlassOn());
+  registerGlass(pill, pill.lens);
   const swap = switchControl(isRomanizationSwapped, on => {
     setRomanizationSwapped(on);
     actions.applyRomanization();
-  });
+  }, registerGlass);
   const auto = switchControl(isAutoRomanizeOn, on => {
     setAutoRomanizeOn(on);
     sync();
     actions.applyRomanization();
-  });
+  }, registerGlass);
   const toggle = switchControl(isRomanizationOn, on => {
     setRomanizationOn(on);
     sync();
     actions.applyRomanization();
-  });
+  }, registerGlass);
   const show = settingRow('Show romanization',
     'Show non-Latin lyrics in English letters so you can sing along.', toggle);
   const autoRow = settingRow('Liquid Lyrics romanizer',
@@ -312,6 +333,7 @@ function romanizationRows(actions: SettingsActions, onCleanup: (fn: () => void) 
   function sync() {
     const position = romanizationPosition();
     for (const option of options) option.button.setAttribute('aria-pressed', String(position === option.position));
+    pill.select(options.findIndex(option => option.position === position));
     const romOn = isRomanizationOn();
     autoRow.row.hidden = !romOn;
     // Keep the Japanese dictionary row visible if already downloaded or downloading so it can always be removed/cancelled.
@@ -327,8 +349,14 @@ function romanizationRows(actions: SettingsActions, onCleanup: (fn: () => void) 
   return [show.row, autoRow.row, jpRow.row, place.row, main.row];
 }
 
-function debugRow(): HTMLElement {
-  const toggle = switchControl(isDebugLogging, enableLLDebug);
+function liquidGlassRow(registerGlass: RegisterGlass): HTMLElement {
+  return settingRow('Liquid Glass',
+    'WebGL2 glass buttons, lifting slider lenses, clear glass menus, and pop-out sheets. Turn off for the classic look.',
+    switchControl(isLiquidGlassOn, setLiquidGlassOn, registerGlass)).row;
+}
+
+function debugRow(registerGlass: RegisterGlass): HTMLElement {
+  const toggle = switchControl(isDebugLogging, enableLLDebug, registerGlass);
   return settingRow('Debug logging',
     "Writes details to Spotify's DevTools console. Turn it on when reporting a problem.", toggle).row;
 }
@@ -354,12 +382,16 @@ export function isSettingsOpen(): boolean {
   return current !== null;
 }
 
-/** Opens the settings sheet, or focuses it when it is already open. */
-export function openSettings(actions: SettingsActions): void {
+/**
+ * Opens the settings sheet, or focuses it when it is already open. It grows out of `from` when given (the
+ * track menu it replaces), otherwise out of the focused control.
+ */
+export function openSettings(actions: SettingsActions, from?: Origin): void {
   if (current) {
     current.sheet.querySelector<HTMLElement>('.ll-settings-close')?.focus({ preventScroll: true });
     return;
   }
+  closing?.finish();
   const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const backdrop = document.createElement('div');
   backdrop.className = 'll-settings-backdrop';
@@ -375,19 +407,28 @@ export function openSettings(actions: SettingsActions): void {
   const close = closeButton();
 
   const whatsNew = actionButton('Show');
+  // The notes grow out of the Show button, so Settings leaves without shrinking into its own control.
   whatsNew.addEventListener('click', () => {
-    dismiss();
-    actions.showWhatsNew();
+    const from = originOf(whatsNew);
+    dismiss(false);
+    actions.showWhatsNew(from);
   });
   const cleanups: Array<() => void> = [];
+  const glassControls: GlassControl[] = [];
+  const glassThumbs: HTMLElement[] = [];
+  const registerGlass: RegisterGlass = (control, thumb) => {
+    glassControls.push(control);
+    glassThumbs.push(thumb);
+  };
   const body = document.createElement('div');
   body.className = 'll-settings-body';
   body.append(
-    group('Lyrics', savedLyricsRow(actions), instrumentalRow(actions), ...lyricsFileRows(actions, dismiss)),
-    group('Romanization', ...romanizationRows(actions, fn => cleanups.push(fn))),
+    group('Lyrics', savedLyricsRow(actions), instrumentalRow(actions), ...lyricsFileRows(actions, () => dismiss(false))),
+    group('Romanization', ...romanizationRows(actions, fn => cleanups.push(fn), registerGlass)),
+    group('Experimental', liquidGlassRow(registerGlass)),
     group('About',
       settingRow("What's new", `Changes in version ${actions.version}`, whatsNew).row,
-      debugRow()),
+      debugRow(registerGlass)),
   );
 
   const footer = document.createElement('div');
@@ -400,7 +441,15 @@ export function openSettings(actions: SettingsActions): void {
 
   sheet.append(title, close, body, footer);
   backdrop.append(sheet);
-  const glass = new LiveGlass([sheet]);
+  // Subscribe before LiveGlass so newly enabled switch/segmented thumbs attach before LiveGlass refreshes.
+  cleanups.push(onLiquidGlassChange(on => {
+    for (const control of glassControls) control.setEnabled(on);
+  }));
+  cleanups.push(() => {
+    for (const control of glassControls) control.dispose();
+  });
+  const glass = new LiveGlass([sheet, ...glassThumbs]);
+  const morph = new GlassMorph(sheet);
 
   const onKey = (event: KeyboardEvent) => {
     if (event.key === 'Escape') {
@@ -428,18 +477,40 @@ export function openSettings(actions: SettingsActions): void {
   });
   close.addEventListener('click', () => dismiss());
 
-  function dismiss() {
+  // `shrink` is false when the sheet hands over to a panel that grows out of it.
+  function dismiss(shrink = true) {
     if (current?.sheet !== sheet) return;
     current = null;
     for (const stop of cleanups.splice(0)) stop();
-    glass.dispose();
     document.removeEventListener('keydown', onKey, true);
-    unmount();
+    if (isLiquidGlassOn() && shrink) {
+      sheet.inert = true;
+      backdrop.classList.add('ll-settings-closing');
+      closing = morph;
+      morph.close(controlOrigin(returnFocus), () => {
+        if (closing === morph) closing = null;
+        glass.dispose();
+        unmount();
+      });
+    } else {
+      morph.dispose();
+      glass.dispose();
+      unmount();
+    }
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
   }
 
   document.addEventListener('keydown', onKey, true);
   current = { sheet, close: dismiss };
   const unmount = mountSheet(backdrop);
+  // Grows out of what opened it: the track menu passes itself, and other controls have focus.
+  if (isLiquidGlassOn()) {
+    sheet.classList.add('ll-grows');
+    morph.open(from ?? controlOrigin(returnFocus));
+  }
   close.focus({ preventScroll: true });
+}
+
+function controlOrigin(control: HTMLElement | null): Origin | null {
+  return control?.isConnected && control !== document.body ? originOf(control) : null;
 }

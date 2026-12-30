@@ -1,6 +1,9 @@
 import { LyricsView } from '../src/renderer/lyrics-view';
+import { applyLiquidGlass, setLiquidGlassOn } from '../src/storage/experiments';
 import { showLyricsFileSheet } from '../src/renderer/lyrics-file-sheet';
 import { closeSettings, openSettings } from '../src/renderer/settings-panel';
+import type { Origin } from '../src/renderer/glass-morph';
+import { showUpdateNotice } from '../src/renderer/update-notice';
 import { adaptSpotifyLyrics } from '../src/lyrics/providers/spotify';
 import type { LyricsResult } from '../src/types/types';
 
@@ -51,7 +54,13 @@ document.body.innerHTML = '<header>Liquid Lyrics · renderer test fixture</heade
 const style = document.createElement('style');
 style.textContent = `html,body{margin:0;background:#101010;color:white;font:14px "Segoe UI",sans-serif} header{height:40px;padding:12px 24px;box-sizing:border-box;color:#aaa}.Root__main-view{padding:0 24px 24px}.main-view-container{width:100%;height:800px;position:relative;overflow:hidden;border-radius:8px}`;
 document.head.append(style);
-const view = new LyricsView({ onClose: () => view.unmount(), onVisibilityChange: (state) => visibility.push(state) });
+const view = new LyricsView({ onClose: () => view.unmount(), onVisibilityChange: (state) => visibility.push(state), onOpenSettings: from => openFixtureSettings(from) });
+let removeNotes: (() => void) | null = null;
+function openFixtureSettings(from?: Origin) {
+  openSettings({ version: '1.0.0', reloadLyrics: () => {}, applyRomanization: () => view.refreshRomanization(),
+    addLyricsFile: async () => null,
+    showWhatsNew: notesFrom => { removeNotes?.(); removeNotes = showUpdateNotice('1.0.0', ['A change'], undefined, notesFrom); } }, from);
+}
 const texts = [
   'The morning light moves slowly through the open window',
   'We take a breath and let the silence answer',
@@ -213,6 +222,7 @@ function romanizedFixture(): LyricsResult {
     ] },
   ] };
 }
+applyLiquidGlass();
 view.mount();
 view.setLyrics(fixture());
 
@@ -241,13 +251,14 @@ function measure() {
 Object.assign(window, { fixture: {
   view, fixture, spotifyInterludeFixture, backgroundFixture, overlappingTaggedBackingFixture, bracketFixture, sunflowerFixture, standaloneBackingFixture,
   forwardBackingFixture, rockabyeShapeFixture, pausedBackingFixture, emphasisFixture, romanizedFixture,
-  measure, seeks, visibility, closeSettings,
+  measure, seeks, visibility, closeSettings, setLiquidGlassOn,
+  openSettings: () => openFixtureSettings(),
+  closeNotes: () => { removeNotes?.(); removeNotes = null; },
   openImport: () => {
     const target = { song: 'Fixture song', artist: 'Fixture artist', spotifyId: 'test' };
     showLyricsFileSheet({ target, choices: [target], files: [], beforePick: () => view.exitFullscreen(true),
       saved: () => {}, remove: async () => {} });
   },
-  openSettings: () => openSettings({ version: '1.0.0', reloadLyrics: () => {}, showWhatsNew: () => {}, applyRomanization: () => view.refreshRomanization(), addLyricsFile: async () => null }),
   setSeekLag: (ms: number) => { seekLagMs = ms; },
   setProgress: (time: number) => { progress = time; autoAdvanceBase = time; autoAdvanceStart = performance.now(); },
   setAutoAdvance: (enabled: boolean) => {

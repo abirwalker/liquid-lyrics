@@ -1,55 +1,206 @@
+import { Corner, Material } from '@abirwalker/web-glass';
+import { Lenses } from '@abirwalker/web-glass/dom';
+import { isLiquidGlassOn, onLiquidGlassChange } from '../storage/experiments';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Beyond this distance the pointer no longer brightens a surface's rim.
 const LIGHT_REACH_PX = 260;
+// Classic v1.5.0 SVG lens safety limits matching @abirwalker/web-glass's Lenses.
+const MAX_LENS_AREA = 1_048_576;
+const MAX_LENS_SIDE = 4096;
+
+// Keep the rim shallow so narrow strokes stay legible as the lens crosses a letter.
+const SEGMENTED_LENS: Material = {
+  ...Material.LENS,
+  refraction: 3.2,
+  depth: 5.2,
+  outerRefraction: 1.5,
+};
+
+const MATERIALS: Record<string, Material> = {
+  regular: Material.REGULAR,
+  clear: Material.CLEAR,
+  thick: Material.THICK,
+  lens: Material.LENS,
+  segmented: SEGMENTED_LENS,
+};
+
+function readMaterial(style: CSSStyleDeclaration, scale: number): Material {
+  const token = style.getPropertyValue('--ll-glass-material').trim();
+  if (token) {
+    const [name, factorRaw] = token.split(/\s+/);
+    const preset = MATERIALS[name.toLowerCase()];
+    if (preset) {
+      const factor = factorRaw !== undefined ? Number(factorRaw) : 1;
+      const k = (Number.isFinite(factor) && factor > 0 ? factor : 1) * scale;
+      return k === 1 ? preset : Material.scaled(preset, k);
+    }
+  }
+  const values = style.getPropertyValue('--ll-bevel').trim().split(/\s+/).map(Number);
+  if (values.length === 4 && values.every(Number.isFinite)) {
+    const [refraction, depth, outerRefraction, outerDepth] = values as [number, number, number, number];
+    const custom: Material = { ...Material.REGULAR, refraction, depth, outerRefraction, outerDepth };
+    return scale === 1 ? custom : Material.scaled(custom, scale);
+  }
+  return scale === 1 ? Material.REGULAR : Material.scaled(Material.REGULAR, scale);
+}
 
 /**
- * Makes the full-screen glass react to what's around it: each surface bends its backdrop at the
- * edge through an SVG lens sized to it, and its rim lights up on the side facing the pointer.
+ * Makes CSS-backed glass surfaces react to what's around them: each surface bends its backdrop
+ * at the edge through @abirwalker/web-glass/dom Lenses (or v1.5.0's classic bevel when Liquid
+ * Glass is off), and lights its rim on the side facing the pointer.
  * CSS reads `--ll-lens`, `--ll-light-angle`, `--ll-light`, `--ll-px` and `--ll-py`.
  */
 export class LiveGlass {
-  private readonly svg = document.createElementNS(SVG_NS, 'svg');
-  private readonly lenses = new Map<string, string>();
+  private readonly webLenses = new Lenses();
+  private readonly classicSvg = document.createElementNS(SVG_NS, 'svg');
+  private readonly classicLenses = new Map<string, { url: string; filter: SVGFilterElement }>();
+  private readonly boxes = new WeakMap<HTMLElement, ResizeObserverSize>();
+  private readonly suspended = new Set<HTMLElement>();
   private readonly resize = new ResizeObserver(entries => {
     for (const entry of entries) {
       const { target } = entry;
       if (!(target instanceof HTMLElement)) continue;
-      // borderBoxSize ignores hover/press transforms and preserves fractional pixels so ceil never clips an edge.
       const box = entry.borderBoxSize?.[0];
-      const w = Math.ceil(box?.inlineSize || target.offsetWidth);
-      const h = Math.ceil(box?.blockSize || target.offsetHeight);
-      if (!w || !h) continue;
-      const radius = Math.min(parseFloat(getComputedStyle(target).borderTopLeftRadius) || 0, w / 2, h / 2);
-      target.style.setProperty('--ll-lens', this.lens(w, h, radius));
+      if (box && box.inlineSize > 0 && box.blockSize > 0) this.boxes.set(target, box);
+      else this.boxes.delete(target);
     }
+    this.scheduleSync();
   });
+  private syncQueued = false;
+  private disposed = false;
   private frame = 0;
   private pointerX = 0;
   private pointerY = 0;
   private pointerInside = false;
   private readonly surfaces: HTMLElement[];
+  private readonly stopExperiment: () => void;
 
   constructor(surfaces: HTMLElement[]) {
     this.surfaces = surfaces;
-    this.svg.setAttribute('aria-hidden', 'true');
-    this.svg.setAttribute('width', '0');
-    this.svg.setAttribute('height', '0');
-    this.svg.style.position = 'absolute';
-    document.body.append(this.svg);
+    this.classicSvg.setAttribute('aria-hidden', 'true');
+    this.classicSvg.setAttribute('width', '0');
+    this.classicSvg.setAttribute('height', '0');
+    this.classicSvg.style.cssText = 'position:absolute;pointer-events:none';
     for (const surface of surfaces) this.resize.observe(surface);
     document.addEventListener('pointermove', this.onPointerMove, { passive: true });
     document.addEventListener('pointerout', this.onPointerOut, { passive: true });
+    this.stopExperiment = onLiquidGlassChange(() => this.refresh());
+  }
+
+  /** Re-measures every active surface and sweeps unused SVG lens filters. */
+  refresh() {
+    if (this.disposed) return;
+    this.syncQueued = false;
+    this.syncLenses();
+  }
+
+  private scheduleSync() {
+    if (this.disposed || this.syncQueued) return;
+    this.syncQueued = true;
+    queueMicrotask(() => {
+      if (this.disposed || !this.syncQueued) return;
+      this.syncQueued = false;
+      this.syncLenses();
+    });
+  }
+
+  private syncLenses() {
+    const on = isLiquidGlassOn();
+    const usedClassic = new Set<string>();
+    for (const surface of this.surfaces) {
+      if (!surface.isConnected) {
+        this.boxes.delete(surface);
+        continue;
+      }
+      this.measureSurface(surface, on, usedClassic);
+    }
+    if (on) {
+      this.webLenses.sweep();
+      this.clearClassic();
+    } else {
+      this.webLenses.dispose();
+      this.sweepClassic(usedClassic);
+    }
+  }
+
+  /** Suspends per-frame pointer highlight writes for surfaces handled by WebGL2, keeping cached --ll-lens ready for fallback. */
+  setSuspended(elements: Iterable<HTMLElement>, suspended: boolean) {
+    for (const surface of elements) {
+      if (suspended) {
+        if (!this.suspended.has(surface)) {
+          this.suspended.add(surface);
+          for (const name of ['--ll-light-angle', '--ll-light', '--ll-px', '--ll-py']) {
+            surface.style.removeProperty(name);
+          }
+        }
+      } else {
+        this.suspended.delete(surface);
+      }
+    }
+  }
+
+  private measureSurface(target: HTMLElement, liquidGlass: boolean, usedClassic: Set<string>) {
+    const offsetW = target.offsetWidth;
+    const offsetH = target.offsetHeight;
+    if (!offsetW || !offsetH) {
+      this.boxes.delete(target);
+      target.style.removeProperty('--ll-lens');
+      return;
+    }
+    // Prefer borderBoxSize when fresh to preserve fractional CSS pixels without reading transforms.
+    const box = this.boxes.get(target);
+    const freshBox = box && Math.abs(box.inlineSize - offsetW) <= 1 && Math.abs(box.blockSize - offsetH) <= 1 ? box : undefined;
+    const w = Math.ceil(freshBox?.inlineSize || offsetW);
+    const h = Math.ceil(freshBox?.blockSize || offsetH);
+    const style = getComputedStyle(target);
+    const radius = Math.min(parseFloat(style.borderTopLeftRadius) || 0, w / 2, h / 2);
+    let url: string;
+    if (liquidGlass) {
+      const minHalf = Math.min(w, h) / 2;
+      const corner = radius >= minHalf * 0.98 ? Corner.CAPSULE : Corner.radius(Math.round(radius));
+      const scale = parseFloat(style.getPropertyValue('--ll-glass-scale')) || 1;
+      url = this.webLenses.lens(w, h, corner, readMaterial(style, scale));
+    } else {
+      url = this.classicLens(w, h, radius, usedClassic);
+    }
+    if (url) {
+      if (target.style.getPropertyValue('--ll-lens') !== url) target.style.setProperty('--ll-lens', url);
+    } else {
+      target.style.removeProperty('--ll-lens');
+    }
   }
 
   dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.syncQueued = false;
+    this.stopExperiment();
     cancelAnimationFrame(this.frame);
     this.resize.disconnect();
     document.removeEventListener('pointermove', this.onPointerMove);
     document.removeEventListener('pointerout', this.onPointerOut);
-    this.svg.remove();
+    this.webLenses.dispose();
+    this.clearClassic();
+    this.suspended.clear();
     for (const surface of this.surfaces) {
       for (const name of ['--ll-lens', '--ll-light-angle', '--ll-light', '--ll-px', '--ll-py']) surface.style.removeProperty(name);
     }
+  }
+
+  private sweepClassic(used: Set<string>) {
+    for (const [key, entry] of this.classicLenses) {
+      if (used.has(key)) continue;
+      entry.filter.remove();
+      this.classicLenses.delete(key);
+    }
+    if (!this.classicLenses.size) this.classicSvg.remove();
+  }
+
+  private clearClassic() {
+    this.classicLenses.clear();
+    this.classicSvg.replaceChildren();
+    this.classicSvg.remove();
   }
 
   private onPointerMove = (event: PointerEvent) => {
@@ -74,14 +225,19 @@ export class LiveGlass {
     this.frame = 0;
     if (!this.pointerInside) {
       for (const surface of this.surfaces) {
+        if (this.suspended.has(surface)) continue;
         surface.style.removeProperty('--ll-light-angle');
         surface.style.removeProperty('--ll-light');
       }
       return;
     }
+    const active = this.surfaces.filter(
+      surface => !this.suspended.has(surface) && surface.dataset.webGlassThumb !== 'webgl2',
+    );
+    if (!active.length) return;
     // All reads before any write: interleaving them forces a style and layout pass per surface.
-    const boxes = this.surfaces.map(surface => surface.getBoundingClientRect());
-    this.surfaces.forEach((surface, i) => {
+    const boxes = active.map(surface => surface.getBoundingClientRect());
+    active.forEach((surface, i) => {
       const box = boxes[i];
       if (!box.width || !box.height) return;
       const dx = this.pointerX - (box.left + box.width / 2);
@@ -102,19 +258,21 @@ export class LiveGlass {
     });
   };
 
-  // Displacement map for a rounded rectangle: neutral in the middle, pulling samples inward near
-  // the rim so the backdrop bends like a convex edge. The squared falloff keeps the centre
-  // undistorted, which is what reads as glass rather than a warped picture.
-  private lens(w: number, h: number, radius: number) {
-    const key = `${w}x${h}r${Math.round(radius)}`;
-    const cached = this.lenses.get(key);
-    if (cached) return cached;
+  // Classic v1.5.0 rounded-rectangle bevel lens used when Liquid Glass is off.
+  private classicLens(w: number, h: number, radius: number, used: Set<string>) {
+    if (w * h > MAX_LENS_AREA || Math.max(w, h) > MAX_LENS_SIDE) return '';
+    const rRounded = Math.round(radius);
+    const key = `c${w}x${h}r${rRounded}`;
+    used.add(key);
+    const cached = this.classicLenses.get(key);
+    if (cached) return cached.url;
 
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const context = canvas.getContext('2d');
     if (!context) return '';
+
     const image = context.createImageData(w, h);
     const rim = Math.max(3, radius * 0.35);
     for (let y = 0; y < h; y++) {
@@ -142,11 +300,12 @@ export class LiveGlass {
     setAttributes(map, { href: canvas.toDataURL(), x: 0, y: 0, width: w, height: h, result: 'map', preserveAspectRatio: 'none' });
     setAttributes(shift, { in: 'SourceGraphic', in2: 'map', scale: Math.round(radius * 0.45), xChannelSelector: 'R', yChannelSelector: 'G' });
     filter.append(map, shift);
-    this.svg.append(filter);
+    if (!this.classicSvg.isConnected) document.body.append(this.classicSvg);
+    this.classicSvg.append(filter);
 
-    const value = `url(#${id})`;
-    this.lenses.set(key, value);
-    return value;
+    const url = `url(#${id})`;
+    this.classicLenses.set(key, { url, filter });
+    return url;
   }
 }
 

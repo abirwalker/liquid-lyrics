@@ -1,5 +1,11 @@
 import './fullscreen.css';
+import type { MeshGradientRenderer } from '@applemusic-like-lyrics/core';
+import { isLiquidGlassOn, onLiquidGlassChange } from '../storage/experiments';
+import { fullscreenGlass, type FullscreenGlassButton } from './transport-glass';
+import { GlassPress } from './glass-press';
+import { GlassThumb } from './glass-thumb';
 import { LiveGlass } from './live-glass';
+import { ThumbGlass, type ThumbBackdrop } from './thumb-glass';
 import { TrackActions } from './track-actions';
 
 const SYMBOLS = {
@@ -59,6 +65,13 @@ function time(ms: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
+// Spotify's setVolume reaches its audio engine and redraws its own volume bar. Called on every
+// pointer move of a high refresh rate display it can make frames late, so a drag sends at most
+// 60 calls a second. It is driven by input events, so nothing runs while the slider is untouched.
+const VOLUME_SEND_MS = 1000 / 60;
+// Native ::-webkit-slider-thumb width at full-screen scale 1 (matches fullscreen.css and rest.width).
+const VOLUME_KNOB_WIDTH = 14;
+
 export class FullscreenControls {
   readonly trackActions = new TrackActions();
   readonly element = document.createElement('div');
@@ -81,14 +94,40 @@ export class FullscreenControls {
   private muted: boolean | null = null;
   private lastAudibleVolume = .5;
   private volumePointerId: number | null = null;
-  private volumePointerX = 0;
+  private volumeGrab = 0;
   private volumePointerStartedAt = 0;
-  private volumePointerReleased = false;
-  private volumePointerCommitted = false;
   private volumePointerFocused = false;
-  private volumeCommitTimer: ReturnType<typeof setTimeout> | undefined;
   private volumeCollapseTimer: ReturnType<typeof setTimeout> | undefined;
+  private volumeSendTimer: ReturnType<typeof setTimeout> | undefined;
+  private volumeSentAt = -Infinity;
+  private pendingVolume: number | null = null;
   private readonly glass: LiveGlass;
+  private readonly press: GlassPress;
+  private readonly stopExperiment: () => void;
+  // Keep exact v1.5.0 14x8 resting pill flush with both track ends; lifts into a 26x18 glass lens.
+  private readonly volumeThumb = new GlassThumb(this.volumeRange, { rest: { width: VOLUME_KNOB_WIDTH, height: 8 }, lifted: { width: 26, height: 18 }, knob: true }, isLiquidGlassOn());
+  // The seek bar has no knob; the lens grows out of the end of the played part while it is held.
+  private readonly seekThumb = new GlassThumb(this.seek, { rest: { width: 10, height: 6 }, lifted: { width: 32, height: 20 }, knob: false }, isLiquidGlassOn());
+  private readonly releaseSeekThumb = (event: PointerEvent) => {
+    if (!event.isPrimary) return;
+    this.seekHeld = false;
+    this.seekThumb.hold(false);
+    this.listenToSeekPointer(false);
+  };
+  private readonly moveSeekThumb = (event: PointerEvent) => {
+    if (event.isPrimary) this.seekThumb.pointer(event.clientX);
+  };
+
+  private readonly previousButton: HTMLButtonElement;
+  private readonly nextButton: HTMLButtonElement;
+  private readonly timelineElement: HTMLDivElement;
+  private overlay: HTMLElement | null = null;
+  private background: MeshGradientRenderer | null = null;
+  private disposeFullscreenGlass?: () => void;
+  private fullscreenGlassActive = false;
+  private glassTargets: HTMLElement[] = [];
+  private thumbBackdrop: ThumbBackdrop | null = null;
+  private thumbGlasses: ThumbGlass[] = [];
 
   constructor(exit: () => void) {
     this.element.className = 'll-fullscreen-controls';
@@ -111,6 +150,8 @@ export class FullscreenControls {
     previous.className = 'll-fullscreen-prev';
     const next = button('Next track', 'next', () => globalThis.Spicetify?.Player.next?.());
     next.className = 'll-fullscreen-next';
+    this.previousButton = previous;
+    this.nextButton = next;
     previous.hidden = !player?.back;
     next.hidden = !player?.next;
     this.play = button('Play', 'play', () => globalThis.Spicetify?.Player.togglePlay?.());
@@ -128,6 +169,7 @@ export class FullscreenControls {
 
     const timeline = document.createElement('div');
     timeline.className = 'll-fullscreen-timeline';
+    this.timelineElement = timeline;
     this.seek.type = 'range';
     this.seek.min = '0';
     this.seek.step = '1';
@@ -144,13 +186,18 @@ export class FullscreenControls {
     this.seek.addEventListener('input', () => {
       this.dragging = true;
       this.elapsed.textContent = time(Number(this.seek.value));
+      if (Number(this.seek.max) > 0) this.seekThumb.setValue(Number(this.seek.value) / Number(this.seek.max));
     });
     this.seek.addEventListener('pointerdown', event => {
-      if (event.isPrimary) this.seekHeld = true;
+      if (event.isPrimary) {
+        this.seekHeld = true;
+        this.seekThumb.hold(true);
+        this.seekThumb.pointer(event.clientX);
+        // On the window, since a drag can end anywhere once it leaves the bar.
+        this.listenToSeekPointer(true);
+      }
       this.seekPointerFocused = document.activeElement !== this.seek;
     });
-    this.seek.addEventListener('pointerup', () => { this.seekHeld = false; });
-    this.seek.addEventListener('pointercancel', () => { this.seekHeld = false; });
     this.seek.addEventListener('change', () => {
       const value = Number(this.seek.value);
       globalThis.Spicetify?.Player.seek(value);
@@ -164,7 +211,7 @@ export class FullscreenControls {
     });
     this.seek.addEventListener('blur', () => { this.dragging = false; });
 
-    timeline.append(this.seek, this.elapsed, this.remaining);
+    timeline.append(this.seek, this.seekThumb.element, this.elapsed, this.remaining);
     this.element.append(timeline, transport, this.trackActions.element, this.trackActions.menu);
 
     this.volume.className = 'll-fullscreen-volume ll-fullscreen-top-right-capsule';
@@ -174,6 +221,7 @@ export class FullscreenControls {
     this.muteBtn.setAttribute('aria-label', 'Mute');
     this.muteBtn.innerHTML = `<span class="ll-mute-audible">${makeIcon('speakerLow')}</span><span class="ll-mute-silent">${makeIcon('speakerMute')}</span>`;
     this.muteBtn.addEventListener('click', () => {
+      this.flushVolume();
       const player = globalThis.Spicetify?.Player;
       const volume = player?.getVolume?.();
       if (typeof volume !== 'number' || !Number.isFinite(volume)) return;
@@ -195,94 +243,226 @@ export class FullscreenControls {
     this.volumeRange.addEventListener('input', () => {
       const val = Number(this.volumeRange.value);
       this.volumeRange.style.setProperty('--ll-volume', `${val * 100}%`);
-      globalThis.Spicetify?.Player.setVolume?.(val);
+      this.volumeThumb.setValue(val);
+      this.sendVolume(val);
     });
-    this.volumeRange.addEventListener('pointerdown', event => {
-      if (event.button !== 0 || !event.isPrimary) return;
+    // Chromium also moves the native range on touchstart, even after a cancelled pointerdown.
+    this.volumeRange.addEventListener('touchstart', event => event.preventDefault(), { passive: false });
+    this.volume.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || !event.isPrimary || this.volumePointerId !== null) return;
+      if (event.target !== this.volumeRange && event.target !== this.volume) return;
+      const track = this.volumeRange.getBoundingClientRect();
+      const { inset, span, nativeWidth } = this.volumeGeometry(track);
+      // During a quick second click the spring may still be near the old volume.
+      const offset = event.clientX - (track.left + inset + Number(this.volumeRange.value) * span);
+      const knob = this.volumeThumb.element.getBoundingClientRect();
+      // With Liquid Glass off the custom thumb is hidden, so match the scaled native 14px knob.
+      const grabbed = knob.width > 0
+        ? Math.abs(offset) <= knob.width / 2 && event.clientX >= knob.left && event.clientX <= knob.right
+        : Math.abs(offset) <= nativeWidth / 2;
+      if (!grabbed && (event.clientX < track.left || event.clientX > track.right)) return;
       event.preventDefault();
-      clearTimeout(this.volumeCommitTimer);
       clearTimeout(this.volumeCollapseTimer);
       this.volumePointerId = event.pointerId;
-      this.volumePointerX = event.clientX;
       this.volumePointerStartedAt = performance.now();
-      this.volumePointerReleased = false;
-      this.volumePointerCommitted = false;
+      // Preserve the grab point so lifting either edge of the knob doesn't change the volume.
+      this.volumeGrab = grabbed ? offset : 0;
       this.volume.classList.add('ll-volume-active');
+      this.volumeThumb.hold(true);
       this.volumePointerFocused = document.activeElement !== this.volumeRange;
       this.volumeRange.focus({ preventScroll: true });
       this.volumeRange.setPointerCapture(event.pointerId);
-      this.volumeCommitTimer = setTimeout(() => {
-        this.commitVolumePointer();
-        this.volumePointerCommitted = true;
-        if (this.volumePointerReleased) this.finishVolumePointer();
-      }, 190);
+      this.moveVolumePointer(event.clientX, event.pointerType === 'mouse');
     });
     this.volumeRange.addEventListener('pointermove', event => {
-      if (event.pointerId !== this.volumePointerId) return;
-      this.volumePointerX = event.clientX;
-      if (this.volumePointerCommitted) this.commitVolumePointer();
+      if (event.pointerId === this.volumePointerId) this.moveVolumePointer(event.clientX, true);
     });
-    const releaseVolumePointer = (event: PointerEvent) => {
+    this.volumeRange.addEventListener('pointerup', event => {
       if (event.pointerId !== this.volumePointerId) return;
-      this.volumePointerX = event.clientX;
-      this.volumePointerReleased = true;
-      if (this.volumePointerCommitted) {
-        this.commitVolumePointer();
-        this.finishVolumePointer();
-      }
-    };
-    this.volumeRange.addEventListener('pointerup', releaseVolumePointer);
+      this.moveVolumePointer(event.clientX, true);
+      this.finishVolumePointer();
+    });
     this.volumeRange.addEventListener('pointercancel', event => {
       if (event.pointerId !== this.volumePointerId) return;
-      // A cancelled gesture (e.g. scroll takeover) must not change volume:
-      // drop the pending commit and collapse without applying anything.
-      clearTimeout(this.volumeCommitTimer);
-      const pointerId = this.volumePointerId;
-      this.volumePointerId = null;
-      if (pointerId !== null && this.volumeRange.hasPointerCapture(pointerId)) {
-        this.volumeRange.releasePointerCapture(pointerId);
-      }
-      if (this.volumePointerFocused && document.activeElement === this.volumeRange) {
-        this.volumeRange.blur();
-      }
-      this.volumePointerFocused = false;
-      this.volumePointerReleased = false;
-      this.volumePointerCommitted = false;
-      this.volume.classList.remove('ll-volume-active');
+      this.volumeThumb.setValue(Number(this.volumeRange.value));
+      this.finishVolumePointer();
     });
-    this.volume.append(this.muteBtn, this.volumeRange, speakerMax);
+    this.volume.append(this.muteBtn, this.volumeRange, this.volumeThumb.element, speakerMax);
     this.volume.hidden = !player?.setVolume || !player?.getVolume;
+    this.press = new GlassPress([this.exitButton, ...transport.querySelectorAll('button')]);
     this.glass = new LiveGlass([
       this.exitButton,
       this.volume,
       ...transport.querySelectorAll('button'),
       ...this.trackActions.element.querySelectorAll<HTMLButtonElement>(':scope > button'),
       this.trackActions.menu,
+      this.volumeThumb.element,
+      this.seekThumb.element,
     ]);
+    this.stopExperiment = onLiquidGlassChange(on => this.syncGlassMode(on));
+  }
+
+  private listenToSeekPointer(on: boolean) {
+    if (on) {
+      window.addEventListener('pointermove', this.moveSeekThumb);
+      window.addEventListener('pointerup', this.releaseSeekThumb);
+      window.addEventListener('pointercancel', this.releaseSeekThumb);
+    } else {
+      window.removeEventListener('pointermove', this.moveSeekThumb);
+      window.removeEventListener('pointerup', this.releaseSeekThumb);
+      window.removeEventListener('pointercancel', this.releaseSeekThumb);
+    }
+  }
+
+  /** Attaches the shared WebGL2 glass layer and slider thumb lenses once mounted in `overlay`. */
+  mountGlass(overlay: HTMLElement, background: MeshGradientRenderer | null) {
+    this.overlay = overlay;
+    this.background = background;
+    this.syncGlassMode(isLiquidGlassOn());
+  }
+
+  private syncGlassMode(enabled: boolean) {
+    this.volumeThumb.setEnabled(enabled);
+    this.seekThumb.setEnabled(enabled);
+    if (!enabled) {
+      this.disposeGlassLayers();
+      return;
+    }
+    if (!this.overlay || !this.background) return;
+    this.disposeGlassLayers();
+    const trackButtons = [...this.trackActions.element.querySelectorAll<HTMLElement>(':scope > button')];
+    const buttons: FullscreenGlassButton[] = [
+      { element: this.exitButton, kind: 'exit' },
+      ...trackButtons.map(element => ({ element, kind: 'bloom' as const })),
+      { element: this.shuffle, kind: 'bloom', toggle: true },
+      { element: this.repeat, kind: 'bloom', toggle: true },
+      { element: this.previousButton, kind: 'bloom' },
+      { element: this.play, kind: 'bloom' },
+      { element: this.nextButton, kind: 'bloom' },
+    ];
+    const buttonEls = buttons.map(spec => spec.element);
+    this.glassTargets = [...buttonEls, this.seekThumb.element, this.volumeThumb.element];
+    const seekGlass = new ThumbGlass({
+      host: this.timelineElement,
+      track: this.seek,
+      thumb: this.seekThumb,
+      getBackdrop: () => this.thumbBackdrop,
+      fillAlpha: 0.78,
+      onFallback: () => this.glass.setSuspended([this.seekThumb.element], false),
+      onRestore: () => {
+        if (this.fullscreenGlassActive) this.glass.setSuspended([this.seekThumb.element], true);
+      },
+    });
+    const volumeGlass = new ThumbGlass({
+      host: this.volume,
+      track: this.volumeRange,
+      thumb: this.volumeThumb,
+      getBackdrop: () => this.thumbBackdrop,
+      fillAlpha: 0.5,
+      capsule: true,
+      onFallback: () => this.glass.setSuspended([this.volumeThumb.element], false),
+      onRestore: () => {
+        if (this.fullscreenGlassActive) this.glass.setSuspended([this.volumeThumb.element], true);
+      },
+    });
+    this.thumbGlasses = [seekGlass, volumeGlass];
+    this.disposeFullscreenGlass = fullscreenGlass(this.overlay, this.background, {
+      buttons,
+      onActiveChange: active => {
+        this.fullscreenGlassActive = active;
+        const targets = [...buttonEls];
+        if (!active || seekGlass.isAvailable) targets.push(this.seekThumb.element);
+        if (!active || volumeGlass.isAvailable) targets.push(this.volumeThumb.element);
+        this.glass.setSuspended(targets, active);
+      },
+      onSample: (canvas, host) => {
+        this.thumbBackdrop = { canvas, host };
+        for (const thumb of this.thumbGlasses) thumb.refresh();
+      },
+      onHide: () => {
+        this.thumbBackdrop = null;
+        for (const thumb of this.thumbGlasses) thumb.hide();
+      },
+    });
+  }
+
+  private disposeGlassLayers() {
+    this.disposeFullscreenGlass?.();
+    this.disposeFullscreenGlass = undefined;
+    this.fullscreenGlassActive = false;
+    this.thumbBackdrop = null;
+    for (const thumb of this.thumbGlasses.splice(0)) thumb.dispose();
+    if (this.glassTargets.length) {
+      this.glass.setSuspended(this.glassTargets, false);
+      this.glassTargets = [];
+    }
   }
 
   dispose() {
-    clearTimeout(this.volumeCommitTimer);
+    this.stopExperiment();
+    this.overlay = null;
+    this.background = null;
     clearTimeout(this.volumeCollapseTimer);
+    this.flushVolume();
     const pointerId = this.volumePointerId;
     this.volumePointerId = null;
     if (pointerId !== null && this.volumeRange.hasPointerCapture(pointerId)) {
       this.volumeRange.releasePointerCapture(pointerId);
     }
     this.volume.classList.remove('ll-volume-active');
+    this.listenToSeekPointer(false);
+    this.volumeThumb.dispose();
+    this.seekThumb.dispose();
+    this.disposeGlassLayers();
+    this.press.dispose();
     this.glass.dispose();
     this.trackActions.dispose();
   }
 
-  private commitVolumePointer() {
+  private volumeGeometry(track: DOMRect) {
+    const scale = parseFloat(getComputedStyle(this.volumeRange).getPropertyValue('--ll-fullscreen-scale')) || 1;
+    const nativeWidth = Math.min(VOLUME_KNOB_WIDTH * scale, track.width);
+    const inset = this.volumeThumb.travelInset() || nativeWidth / 2;
+    const span = Math.max(1, track.width - inset * 2);
+    return { inset, span, nativeWidth };
+  }
+
+  private moveVolumePointer(clientX: number, commit: boolean) {
     const bounds = this.volumeRange.getBoundingClientRect();
-    if (bounds.width <= 0) return;
-    const value = Math.max(0, Math.min(1, (this.volumePointerX - bounds.left) / bounds.width));
-    this.volumeRange.value = String(value);
-    this.volumeRange.dispatchEvent(new Event('input', { bubbles: true }));
+    const { inset } = this.volumeGeometry(bounds);
+    const span = bounds.width - inset * 2;
+    if (span <= 0) return;
+    const x = clientX - this.volumeGrab;
+    const value = Math.max(0, Math.min(1, (x - (bounds.left + inset)) / span));
+    // Touch can still turn into a scroll. Preview the press without sending it to Spotify.
+    if (commit) {
+      const previous = this.volumeRange.value;
+      this.volumeRange.value = String(value);
+      if (previous !== this.volumeRange.value) this.volumeRange.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    this.volumeThumb.pointer(x);
+    this.volumeThumb.setValue(value);
+  }
+
+  private sendVolume(value: number) {
+    this.pendingVolume = value;
+    const wait = VOLUME_SEND_MS - (performance.now() - this.volumeSentAt);
+    if (wait <= 0) this.flushVolume();
+    else this.volumeSendTimer ??= setTimeout(() => this.flushVolume(), wait);
+  }
+
+  private flushVolume() {
+    clearTimeout(this.volumeSendTimer);
+    this.volumeSendTimer = undefined;
+    const value = this.pendingVolume;
+    if (value === null) return;
+    this.pendingVolume = null;
+    this.volumeSentAt = performance.now();
+    globalThis.Spicetify?.Player.setVolume?.(value);
   }
 
   private finishVolumePointer() {
+    this.flushVolume();
     const pointerId = this.volumePointerId;
     this.volumePointerId = null;
     if (pointerId !== null && this.volumeRange.hasPointerCapture(pointerId)) {
@@ -292,8 +472,11 @@ export class FullscreenControls {
       this.volumeRange.blur();
     }
     this.volumePointerFocused = false;
-    const remainingExpanded = Math.max(0, 260 - (performance.now() - this.volumePointerStartedAt));
-    this.volumeCollapseTimer = setTimeout(() => this.volume.classList.remove('ll-volume-active'), remainingExpanded);
+    const remainingExpanded = Math.max(0, 120 - (performance.now() - this.volumePointerStartedAt));
+    this.volumeCollapseTimer = setTimeout(() => {
+      this.volumeThumb.hold(false);
+      this.volume.classList.remove('ll-volume-active');
+    }, remainingExpanded);
   }
 
   update() {
@@ -307,6 +490,7 @@ export class FullscreenControls {
       if (document.activeElement !== this.volumeRange) {
         this.volumeRange.value = String(volume);
         this.volumeRange.style.setProperty('--ll-volume', `${volume * 100}%`);
+        this.volumeThumb.setValue(volume);
       }
       const muted = volume <= 0;
       if (muted !== this.muted) {
@@ -315,13 +499,23 @@ export class FullscreenControls {
         this.muteBtn.setAttribute('aria-pressed', String(muted));
       }
     }
-    this.shuffle.setAttribute('aria-pressed', String(player?.getShuffle?.() ?? false));
+    // Even identical attribute writes wake the glass renderer's button observer.
+    const shuffled = String(player?.getShuffle?.() ?? false);
+    if (this.shuffle.getAttribute('aria-pressed') !== shuffled) this.shuffle.setAttribute('aria-pressed', shuffled);
     const repeat = player?.getRepeat?.() ?? 0;
-    this.repeat.setAttribute('aria-pressed', String(repeat > 0));
-    this.repeat.setAttribute('aria-label', repeat === 2 ? 'Repeat one' : 'Repeat');
-    this.repeat.dataset.mode = repeat === 2 ? 'one' : 'all';
-    this.seek.max = String(Number.isFinite(duration) ? Math.max(0, duration) : 0);
-    this.seek.disabled = !Number.isFinite(duration) || duration <= 0;
+    const repeating = String(repeat > 0);
+    if (this.repeat.getAttribute('aria-pressed') !== repeating) this.repeat.setAttribute('aria-pressed', repeating);
+    const mode = repeat === 2 ? 'one' : 'all';
+    if (this.repeat.dataset.mode !== mode) {
+      this.repeat.dataset.mode = mode;
+      this.repeat.setAttribute('aria-label', repeat === 2 ? 'Repeat one' : 'Repeat');
+    }
+    const max = Number.isFinite(duration) ? Math.max(0, duration) : 0;
+    const maxText = String(max);
+    if (this.seek.max !== maxText) {
+      this.seek.max = maxText;
+      this.seek.disabled = max === 0;
+    }
     if (this.pendingSeek !== null && (Math.abs(progress - this.pendingSeek) <= 750 ||
         performance.now() - this.pendingSeekAt > 500)) {
       this.pendingSeek = null;
@@ -329,13 +523,22 @@ export class FullscreenControls {
       // new drag starts inside the catch-up window.
       if (!this.seekHeld) this.dragging = false;
     }
-    if (this.pendingSeek === null && !this.dragging) {
+    const followPlayer = this.pendingSeek === null && !this.dragging;
+    if (followPlayer) {
       this.seek.value = String(Number.isFinite(progress) ? Math.max(0, progress) : 0);
-      this.elapsed.textContent = time(Number(this.seek.value));
     }
-    this.remaining.textContent = `−${time(Math.max(0, Number(this.seek.max) - Number(this.seek.value)))}`;
-    this.seek.style.setProperty('--ll-progress', `${Number(this.seek.max) > 0 ? Number(this.seek.value) / Number(this.seek.max) * 100 : 0}%`);
-    this.seek.setAttribute('aria-valuetext', `${this.elapsed.textContent} of ${time(Number(this.seek.max))}`);
+    const position = Number(this.seek.value);
+    if (followPlayer) {
+      const elapsed = time(position);
+      if (this.elapsed.textContent !== elapsed) this.elapsed.textContent = elapsed;
+    }
+    const remaining = `−${time(Math.max(0, max - position))}`;
+    if (this.remaining.textContent !== remaining) this.remaining.textContent = remaining;
+    const played = max > 0 ? position / max : 0;
+    this.seek.style.setProperty('--ll-progress', `${played * 100}%`);
+    this.seekThumb.setValue(played);
+    const valueText = `${this.elapsed.textContent} of ${time(max)}`;
+    if (this.seek.getAttribute('aria-valuetext') !== valueText) this.seek.setAttribute('aria-valuetext', valueText);
     const playing = player?.isPlaying() ?? false;
     if (playing !== this.playing) {
       this.playing = playing;

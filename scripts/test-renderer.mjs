@@ -135,6 +135,96 @@ function sampleFrames(action, measure, durationMs) {
     return samples;
   })()`);
 }
+// Deterministic rAF clock for spring-driven intermediate frame checks on slow (~4-7 fps) CI runners.
+// Restores native rAF/cAF in finally and maps any in-flight synthetic IDs onto one native frame so
+// native cancelAnimationFrame can always cancel them cleanly.
+async function withAnimationClock(run) {
+  await evaluate(`(() => {
+    const origRaf = window.requestAnimationFrame.bind(window);
+    const origCaf = window.cancelAnimationFrame.bind(window);
+    let now = 1;
+    let nextId = 1;
+    const pending = new Map();
+    const baseCaf = id => { pending.delete(id); };
+    window.requestAnimationFrame = cb => {
+      const id = nextId++;
+      pending.set(id, cb);
+      return id;
+    };
+    window.cancelAnimationFrame = baseCaf;
+    window.__llAnimClock = {
+      step(dt = 16) {
+        now += dt;
+        const batch = [...pending.entries()];
+        pending.clear();
+        const cancelled = new Set();
+        const stepCaf = id => { cancelled.add(id); pending.delete(id); };
+        window.cancelAnimationFrame = stepCaf;
+        try {
+          for (const [id, cb] of batch) {
+            if (!cancelled.has(id)) cb(now);
+          }
+        } finally {
+          if (window.cancelAnimationFrame === stepCaf) window.cancelAnimationFrame = baseCaf;
+        }
+      },
+      uninstall() {
+        window.requestAnimationFrame = origRaf;
+        const leftovers = [...pending.entries()];
+        pending.clear();
+        if (!leftovers.length) {
+          window.cancelAnimationFrame = origCaf;
+          return;
+        }
+        const handed = new Map();
+        const restoreCaf = () => {
+          if (!handed.size && window.cancelAnimationFrame === handoffCaf) window.cancelAnimationFrame = origCaf;
+        };
+        const handoffCaf = id => {
+          const real = handed.get(id);
+          if (real !== undefined) {
+            handed.delete(id);
+            origCaf(real);
+            restoreCaf();
+          } else {
+            origCaf(id);
+          }
+        };
+        window.cancelAnimationFrame = handoffCaf;
+        for (const [sid, cb] of leftovers) {
+          const real = origRaf(ts => {
+            handed.delete(sid);
+            restoreCaf();
+            cb(ts);
+          });
+          handed.set(sid, real);
+        }
+      },
+    };
+  })()`);
+  const clock = {
+    step: (measure, count, dt = 16) => evaluate(`(() => {
+      const out = [];
+      for (let i = 0; i < ${count}; i++) {
+        window.__llAnimClock.step(${dt});
+        out.push(${measure});
+      }
+      return out;
+    })()`),
+    stepUntil: (predicate, maxFrames = 60, dt = 16) => evaluate(`(() => {
+      for (let i = 0; i < ${maxFrames}; i++) {
+        window.__llAnimClock.step(${dt});
+        if (${predicate}) return true;
+      }
+      return false;
+    })()`),
+  };
+  try {
+    return await run(clock);
+  } finally {
+    await evaluate(`window.__llAnimClock?.uninstall(); delete window.__llAnimClock;`);
+  }
+}
 const sawFrame = (frames, expected) => frames.some(frame => isDeepStrictEqual(frame, expected));
 // Fixed sleeps assumed a fast machine; on a ~7 fps CI runner AMLL's scroll springs were still
 // moving when they expired. Wait until the lyric rows and credits hold still instead.
@@ -194,9 +284,11 @@ try {
     const menu = document.querySelector('.ll-track-menu'), view = document.getElementById('liquid-lyrics-overlay').getBoundingClientRect();
     const b = button.getBoundingClientRect(), m = menu.getBoundingClientRect();
     const top = document.elementFromPoint(m.left + m.width / 2, m.top + 12);
+    const activeCs = document.activeElement ? getComputedStyle(document.activeElement) : null;
+    const focusClean = !activeCs || activeCs.outlineStyle === 'none' || activeCs.outlineColor === 'rgba(255, 255, 255, 0.45)';
     const result = { inPanel, open: !menu.hidden, below: m.top >= b.bottom, above: m.bottom <= b.top,
       onTop: menu.contains(top), byTitle: Math.abs(b.right - document.querySelector('.ll-track-cover').getBoundingClientRect().right) < 1,
-      inside: m.left >= view.left && m.right <= view.right && m.top >= view.top && m.bottom <= view.bottom };
+      inside: m.left >= view.left && m.right <= view.right && m.top >= view.top && m.bottom <= view.bottom, focusClean };
     button.click();
     Spicetify.Player.data = saved;
     return result;
@@ -208,8 +300,8 @@ try {
   await until(`!document.getElementById('liquid-lyrics-overlay').classList.contains('ll-pointer-active')`);
   assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-main-actions')).pointerEvents`), 'none',
     'the main-view menu button hides again once the pointer rests');
-  assert.ok(!firstMenu.inPanel && firstMenu.open && firstMenu.below && firstMenu.inside && firstMenu.onTop,
-    `main-view menu drops down from the corner before the button ever moves: ${JSON.stringify(firstMenu)}`);
+  assert.ok(!firstMenu.inPanel && firstMenu.open && firstMenu.below && firstMenu.inside && firstMenu.onTop && firstMenu.focusClean,
+    `main-view menu drops down from the corner without black focus ring before the button ever moves: ${JSON.stringify(firstMenu)}`);
   const reports = [];
   for (const width of [400, 700, 1100, 1700]) {
     await command('Emulation.setDeviceMetricsOverride', { width: width + 48, height: 964, deviceScaleFactor: 1, mobile: false });
@@ -1157,15 +1249,19 @@ try {
   const emphasisScale = await evaluate(`Math.max(1, ...fixture.view.player.currentLyricGroups[2].mainLine.splittedWords
     .flatMap(word => word.subElements).map(el => { const m = getComputedStyle(el).transform; return m === 'none' ? 1 : new DOMMatrix(m).a; }))`);
   assert.ok(emphasisScale < 1.005, `emphasized word is back at normal size on the inactive line (scale ${emphasisScale})`);
-  // A finished emphasis float ends raised, so leaving its line must sink those letters too.
-  await evaluate('fixture.setProgress(10950)');
-  await wait(300);
+  // Hold the fixture clock while Chrome paints. A 900 ms step crosses the line
+  // boundary without triggering the player's >1 s seek path.
+  await evaluate('fixture.setAutoAdvance(false); fixture.setProgress(11200)');
+  const emphasizedLine = 'fixture.view.player.currentLyricGroups[2].mainLine';
+  const letterLift = `Math.max(0, ...${emphasizedLine}.splittedWords.flatMap(word => word.subElements)
+    .map(el => { const m = getComputedStyle(el).transform; return m === 'none' ? 0 : Math.abs(new DOMMatrix(m).f); }))`;
+  await until(`${emphasizedLine}.isEnabled && ${letterLift} > 0.5`);
   await evaluate('fixture.setProgress(12100)');
+  await until(`!${emphasizedLine}.isEnabled && fixture.view.player.currentLyricGroups[3].mainLine.isEnabled`);
+  // Allow the original 600 ms for the letters to sink, starting at deactivation.
   await wait(600);
-  const emphasisLift = await evaluate(`Math.max(0, ...fixture.view.player.currentLyricGroups[2].mainLine.splittedWords
-    .flatMap(word => word.subElements).map(el => { const m = getComputedStyle(el).transform; return m === 'none' ? 0 : Math.abs(new DOMMatrix(m).f); }))`);
+  const emphasisLift = await evaluate(letterLift);
   assert.ok(emphasisLift < 0.5, `emphasized letters sink back on the inactive line (lift ${emphasisLift}px)`);
-  await evaluate('fixture.setAutoAdvance(false)');
 
   await command('Emulation.setDeviceMetricsOverride', { width: 1148, height: 964, deviceScaleFactor: 1, mobile: false });
   await evaluate('fixture.resize(800)');
@@ -1181,6 +1277,9 @@ try {
   assert.equal(await evaluate(`document.querySelector('.ll-player')===mainPlayerBefore`),true,'fullscreen reuses main player');
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen').getBoundingClientRect().width`),1148,'fallback spans viewport');
   assert.equal(await artworkVisible(),true,'fullscreen shows artwork independently of NPV');
+  assert.equal(await evaluate(`document.documentElement.classList.contains('ll-liquid-glass')`), false, 'Liquid Glass experiment is off by default');
+  assert.equal(await evaluate(`document.querySelectorAll('.ll-fullscreen > canvas:not(.ll-background), .ll-fullscreen [data-web-glass]').length`), 0, 'classic mode renders no WebGL2 glass layer');
+  assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').hidden && document.querySelector('.ll-fullscreen-timeline .ll-glass-thumb').hidden`), true, 'classic mode hides lifted glass slider thumbs');
   await evaluate(`document.querySelector('.ll-fullscreen-controls button[aria-label="Pause"]').click();
     document.querySelector('.ll-fullscreen-controls button[aria-label="Previous track"]').click();
     document.querySelector('.ll-fullscreen-controls button[aria-label="Next track"]').click();
@@ -1260,7 +1359,12 @@ try {
   assert.ok(sawFrame(asyncUnlikeFrames,{pressed:'false',breaking:true,splits:2,particles:6}),`async toggleHeart plays unheart split fx immediately on unlike: ${JSON.stringify(asyncUnlikeFrames.at(-1))}`);
   await wait(460);
   await evaluate(`Spicetify.Player.toggleHeart = window.__syncToggle; delete window.__syncToggle;`);
-  await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click()`);
+  const menuGap = `(()=>{const m=document.querySelector('.ll-track-menu').getBoundingClientRect(),b=document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').getBoundingClientRect();return Math.hypot(m.left+m.width/2-b.left-b.width/2,m.top+m.height/2-b.top-b.height/2);})()`;
+  const menuSettled = `(()=>{const m=document.querySelector('.ll-track-menu');return !m.classList.contains('ll-morphing')&&m.style.clipPath===''&&m.style.translate==='';})()`;
+  const menuForming = await evaluate(`(()=>{fixture.setLiquidGlassOn(true);document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();const m=document.querySelector('.ll-track-menu'),surf=m.previousElementSibling;return{morphing:m.classList.contains('ll-morphing'),opacity:Number(m.style.opacity),gap:${menuGap},hasSurface:!!surf?.classList.contains('ll-morph-surface'),surfaceFilter:surf?getComputedStyle(surf).backdropFilter:'',menuFilter:getComputedStyle(m).backdropFilter};})()`);
+  assert.ok(menuForming.morphing && menuForming.opacity === 1 && menuForming.gap < 2 && menuForming.hasSurface && menuForming.surfaceFilter !== 'none' && menuForming.menuFilter === 'none', `the menu starts as solid glass on its morph surface on its button: ${JSON.stringify(menuForming)}`);
+  await until(menuSettled);
+  assert.ok(await evaluate(`${menuSettled} && !document.querySelector('.ll-morph-surface')`), 'the grown menu settles exactly in its place and removes its morph surface');
   assert.equal(await evaluate(`document.activeElement.textContent`),'Save to Liked Songs','menu focuses first action');
   const menuRow=await evaluate(`(()=>{const e=document.activeElement,s=getComputedStyle(e);return{height:e.getBoundingClientRect().height,padding:parseFloat(s.paddingLeft),align:s.textAlign};})()`);
   assert.ok(menuRow.height>=40&&menuRow.padding>=12,'track menu keeps readable row padding outside transport button styles');
@@ -1292,11 +1396,57 @@ try {
   assert.equal(await evaluate(`document.activeElement.textContent`), 'Remove from Liked Songs', 'liked menu item reflects state');
   assert.equal(await evaluate(`document.activeElement.classList.contains('ll-menu-liked')`), true, 'liked menu item reflects saved state');
   assert.equal(await evaluate(`getComputedStyle(document.activeElement).textShadow`),'none','liked menu has no glow');
+  const lensScale = selector => evaluate(`(() => {
+    const id = /url\\("?#([^")]+)/.exec(document.querySelector('${selector}').style.getPropertyValue('--ll-lens'))?.[1];
+    return Number(document.getElementById(id)?.querySelector('feDisplacementMap')?.getAttribute('scale'));
+  })()`);
+  const [menuBend, buttonBend] = [await lensScale('.ll-track-menu'), await lensScale('.ll-track-actions > button')];
+  assert.ok(menuBend > 50 && buttonBend > 10 && buttonBend < menuBend,
+    `menus bend like rust-glass's thick glass and buttons like its regular glass: menu ${menuBend}, button ${buttonBend}`);
   await wait(180);
   await writeFile(resolve(out,'track-actions-menu-liked.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
   await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   await command('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
-  assert.equal(await evaluate(`!!document.querySelector('.ll-fullscreen') && document.querySelector('.ll-track-menu').hidden`),true,'Escape closes menu without exiting full screen');
+  const menuClosing = await evaluate(`(()=>{const m=document.querySelector('.ll-track-menu'),more=document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]');return{hidden:m.hidden,inert:m.inert,morphing:m.classList.contains('ll-morphing'),opacity:Number(m.style.opacity),expanded:more.getAttribute('aria-expanded')};})()`);
+  assert.ok(!menuClosing.hidden && menuClosing.inert && menuClosing.morphing && menuClosing.opacity === 1 && menuClosing.expanded === 'false',
+    `a closed menu shrinks back into its button without taking input: ${JSON.stringify(menuClosing)}`);
+  await until(`document.querySelector('.ll-track-menu').hidden`);
+  assert.equal(await evaluate(`!!document.querySelector('.ll-fullscreen') && document.querySelector('.ll-track-menu').hidden && !document.querySelector('.ll-track-menu').classList.contains('ll-morphing')`),true,'Escape closes menu without exiting full screen');
+  await command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  const reducedMenu = await evaluate(`(()=>{document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();const m=document.querySelector('.ll-track-menu');return{opacity:Number(m.style.opacity),translate:m.style.translate,clip:m.style.clipPath};})()`);
+  assert.ok(reducedMenu.opacity < .1 && /^-?0(\.00)?px( -?0(\.00)?px)?$/.test(reducedMenu.translate) && /^inset\(0(\.00)?px/.test(reducedMenu.clip),
+    `system motion preference keeps the menu fading in, in place: ${JSON.stringify(reducedMenu)}`);
+  await until(menuSettled);
+  await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click()`);
+  await until(`document.querySelector('.ll-track-menu').hidden`);
+  await command('Emulation.setEmulatedMedia',{features:[]});
+  // Each frame: the bubble's visible box, from its clip, and whether it still touches the button.
+  const growFrames = await withAnimationClock(async clock => {
+    await evaluate(`document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click()`);
+    return clock.step(
+      `(()=>{const m=document.querySelector('.ll-track-menu'),b=document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').getBoundingClientRect(),r=m.getBoundingClientRect(),inset=/inset\\((\\S+)px (\\S+)px/.exec(m.style.clipPath);if(!inset)return{done:true};const y=parseFloat(inset[1]),x=parseFloat(inset[2]),v={left:r.left+x,right:r.right-x,top:r.top+y,bottom:r.bottom-y};return{done:false,height:v.bottom-v.top,full:r.height,touches:v.left<=b.right&&v.right>=b.left&&v.top<=b.bottom&&v.bottom>=b.top};})()`,
+      32,
+    );
+  });
+  const growing = growFrames.filter(f => !f.done && f.height < f.full * .6);
+  assert.ok(growing.length >= 3 && growing.every(f => f.touches),
+    `the menu grows out of its button, touching it until it is most of the way out: ${JSON.stringify(growFrames.slice(0, 8))}`);
+  await until(menuSettled);
+  const menuBox = await evaluate(`document.querySelector('.ll-track-menu').getBoundingClientRect().toJSON()`);
+  const handOver = await evaluate(`(()=>{[...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent==='Settings').click();const m=document.querySelector('.ll-track-menu'),s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect(),inset=/inset\\((\\S+)px (\\S+)px/.exec(s.style.clipPath);return{menuHidden:m.hidden,menuMorphing:m.classList.contains('ll-morphing'),sheetMorphing:s.classList.contains('ll-morphing'),x:r.left+r.width/2,y:r.top+r.height/2,width:r.width-2*parseFloat(inset[2]),height:r.height-2*parseFloat(inset[1])};})()`);
+  assert.ok(handOver.menuHidden && !handOver.menuMorphing && handOver.sheetMorphing, `choosing Settings hands the menu over instead of shrinking it into its button: ${JSON.stringify(handOver)}`);
+  assert.ok(Math.hypot(handOver.x - (menuBox.x + menuBox.width / 2), handOver.y - (menuBox.y + menuBox.height / 2)) < 2 &&
+    Math.abs(handOver.width - menuBox.width) < 2 && Math.abs(handOver.height - menuBox.height) < 2,
+    `settings grow out of the menu they replace: ${JSON.stringify({ handOver, menuBox })}`);
+  await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
+  await evaluate('fixture.closeSettings()');
+  await until(`document.querySelector('.ll-settings-backdrop')===null`);
+  const plainMenu = await evaluate(`(()=>{fixture.setLiquidGlassOn(false);localStorage.removeItem('liquid-lyrics:liquid-glass');document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();const m=document.querySelector('.ll-track-menu');return{morphing:m.classList.contains('ll-morphing'),animation:getComputedStyle(m).animationName,filter:getComputedStyle(m).backdropFilter,canvasCount:document.querySelectorAll('.ll-fullscreen > canvas:not(.ll-background)').length};})()`);
+  assert.ok(!plainMenu.morphing && plainMenu.animation === 'll-track-menu-open' && plainMenu.filter.includes('brightness(0.9)') && plainMenu.canvasCount === 0,
+    `with the experiment off, the menu opens in classic grey glass without WebGL2: ${JSON.stringify(plainMenu)}`);
+  await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await command('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  assert.equal(await evaluate(`document.querySelector('.ll-track-menu').hidden`), true, 'with the experiment off, the menu closes at once');
   await evaluate(`window.savedClipboard=Object.getOwnPropertyDescriptor(navigator,'clipboard');window.savedNotification=Spicetify.showNotification;
     window.copyNotifications=[];window.copiedLinks=[];
     Spicetify.showNotification=(...args)=>copyNotifications.push(args);
@@ -1346,16 +1496,390 @@ try {
   await evaluate(`window.fixtureRepeat=2; Spicetify.Player.getRepeat=()=>fixtureRepeat;`);
   await until(`document.querySelector('.ll-fullscreen-repeat').getAttribute('aria-label') === 'Repeat one'`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-repeat').getAttribute('aria-label')`),'Repeat one','repeat-one label follows Spotify');
+  assert.deepEqual(await evaluate(`(() => {
+    const controls = fixture.view.fullscreenControls;
+    const observer = new MutationObserver(() => {});
+    observer.observe(controls.element, {
+      subtree: true, childList: true,
+      attributeFilter: ['aria-pressed', 'aria-label', 'aria-valuetext', 'hidden', 'data-mode', 'max', 'disabled'],
+    });
+    controls.update();
+    const changes = observer.takeRecords().map(record => record.attributeName ?? record.target.className);
+    observer.disconnect();
+    return changes;
+  })()`), [], 'unchanged playback leaves glass buttons and timeline labels alone');
+  await evaluate('window.fixtureRepeat=1');
+  await until(`document.querySelector('.ll-fullscreen-repeat[aria-pressed="true"][data-mode="all"][aria-label="Repeat"]') !== null`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-volume input').style.getPropertyValue('--ll-volume')`),'25%','volume fill follows Spotify');
-  const volumeRest = await evaluate(`(()=>{const e=document.querySelector('.ll-fullscreen-volume input'),r=e.getBoundingClientRect();return{x:r.x+r.width*.25,y:r.y+r.height/2,height:r.height,capsuleHeight:e.parentElement.getBoundingClientRect().height};})()`);
+  const checkVolumeGrabs = async (mode, glassOn) => {
+    const geom = await evaluate(`(() => {
+      const e = document.querySelector('.ll-fullscreen-volume input'), r = e.getBoundingClientRect();
+      const scale = parseFloat(getComputedStyle(e).getPropertyValue('--ll-fullscreen-scale')) || 1;
+      const inset = Math.min((14 * scale) / 2, r.width / 2);
+      return { left: r.x + inset, width: r.width - inset * 2, y: r.y + r.height / 2, scale };
+    })()`);
+    const settleVolume = async target => {
+      await evaluate(`Spicetify.Player.setVolume(${target}); document.activeElement?.blur();`);
+      await until(`Math.abs(Number(document.querySelector('.ll-fullscreen-volume input').value) - ${target}) < .005 && !document.querySelector('.ll-volume-active')`);
+      if (glassOn) {
+        const expectedX = geom.left + geom.width * target;
+        await until(`(() => { const t = document.querySelector('.ll-fullscreen-volume .ll-glass-thumb'), b = t.getBoundingClientRect(); return t.style.getPropertyValue('--ll-thumb-lift') === '0.000' && Math.abs(b.left + b.width / 2 - ${expectedX}) < 1; })()`);
+      }
+    };
+    const clickAt = async x => {
+      const point = { x, y: geom.y, button: 'left', clickCount: 1 };
+      await command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+      await command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+      await evaluate(`document.activeElement?.blur();`);
+      await until(`!document.querySelector('.ll-volume-active')${glassOn ? ` && document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000'` : ''}`);
+    };
+    for (const [target, offsetPx] of [[0, 4], [0.25, -4], [1, -4]]) {
+      await settleVolume(target);
+      await clickAt(geom.left + geom.width * target + offsetPx * geom.scale);
+      assert.ok(Math.abs(await evaluate('fixtureVolume') - target) < .005,
+        `${mode}: off-center knob grab at ${Math.round(target * 100)}% keeps volume`);
+    }
+    await settleVolume(0);
+    const startX = geom.left + 4 * geom.scale;
+    await command('Input.dispatchMouseEvent', { type: 'mousePressed', x: startX, y: geom.y, button: 'left', clickCount: 1 });
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: startX + geom.width * .25, y: geom.y, button: 'left', buttons: 1 });
+    await command('Input.dispatchMouseEvent', { type: 'mouseReleased', x: startX + geom.width * .25, y: geom.y, button: 'left', clickCount: 1 });
+    assert.ok(Math.abs(await evaluate('fixtureVolume') - .25) < .015,
+      `${mode}: dragging from an off-center 0% grab uses native knob travel`);
+    await evaluate(`document.activeElement?.blur();`);
+    await until(`!document.querySelector('.ll-volume-active')${glassOn ? ` && document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000'` : ''}`);
+    await settleVolume(0);
+    await clickAt(geom.left + geom.width * .6);
+    assert.ok(Math.abs(await evaluate('fixtureVolume') - .6) < .015,
+      `${mode}: clicking the track jumps volume to the clicked point`);
+    await settleVolume(1);
+    await clickAt(geom.left + geom.width * .35);
+    assert.ok(Math.abs(await evaluate('fixtureVolume') - .35) < .015,
+      `${mode}: clicking back on the track from 100% jumps volume to the clicked point`);
+    await settleVolume(0.25);
+  };
+  await checkVolumeGrabs('classic', false);
+  await evaluate(`fixture.setLiquidGlassOn(true)`);
+  await until(`!document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').hidden`);
+  await until(`document.querySelector('.ll-fullscreen-exit').style.getPropertyValue('--ll-lens').includes('web-glass-lens-')`);
+  const resizeSweep = await evaluate(`(async () => {
+    const exit = document.querySelector('.ll-fullscreen-exit');
+    const vol = document.querySelector('.ll-fullscreen-volume');
+    const idOf = el => /url\\("?#([^")]+)/.exec(el.style.getPropertyValue('--ll-lens'))?.[1] ?? '';
+    const before = { exitId: idOf(exit), filters: document.querySelectorAll('filter[id^="web-glass-lens-"]').length };
+    const prevWidth = vol.style.width;
+    const counts = [];
+    for (const w of [152, 164, 176, 188, 200, 212, 224, 144]) {
+      vol.style.width = w + 'px';
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      counts.push(document.querySelectorAll('filter[id^="web-glass-lens-"]').length);
+    }
+    vol.style.width = prevWidth;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const exitAfter = idOf(exit), volAfter = idOf(vol);
+    return {
+      before,
+      maxFilters: Math.max(...counts),
+      afterFilters: document.querySelectorAll('filter[id^="web-glass-lens-"]').length,
+      exitKept: exitAfter === before.exitId && !!document.getElementById(exitAfter),
+      volValid: !!volAfter && !!document.getElementById(volAfter),
+    };
+  })()`);
+  assert.ok(resizeSweep.maxFilters <= resizeSweep.before.filters + 1 && resizeSweep.afterFilters <= resizeSweep.before.filters + 1 && resizeSweep.exitKept && resizeSweep.volValid,
+    `LiveGlass sweeps stale resize filters without dropping unchanged controls: ${JSON.stringify(resizeSweep)}`);
+  await checkVolumeGrabs('liquid-glass', true);
+  const volumeRest = await evaluate(`(()=>{const e=document.querySelector('.ll-fullscreen-volume input'),r=e.getBoundingClientRect(),inset=parseFloat(e.style.getPropertyValue('--ll-thumb-inset'))||0,span=r.width-inset*2;return{x:r.x+inset+span*.25,y:r.y+r.height/2,height:r.height,capsuleHeight:e.parentElement.getBoundingClientRect().height};})()`);
   await command('Input.dispatchMouseEvent',{type:'mousePressed',x:volumeRest.x,y:volumeRest.y,button:'left',clickCount:1});
   await until(`document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height > ${volumeRest.height * 2}`);
   assert.ok(await evaluate(`document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height`)>volumeRest.height*2,'pressed volume track expands');
   assert.ok(await evaluate(`document.querySelector('.ll-fullscreen-volume').getBoundingClientRect().height`)>volumeRest.capsuleHeight,'pressed volume capsule expands');
+  const thumbState = parent => evaluate(`(()=>{const t=document.querySelector('${parent} .ll-glass-thumb'),b=t.getBoundingClientRect();return{lift:Number(t.style.getPropertyValue('--ll-thumb-lift')),knob:Number(t.style.getPropertyValue('--ll-knob')),opacity:Number(getComputedStyle(t).opacity),x:b.x+b.width/2,lens:getComputedStyle(t).backdropFilter,webgl:t.dataset.webGlassThumb==='webgl2'};})()`);
+  const thumbLifted = (parent, x) => `(()=>{const t=document.querySelector('${parent} .ll-glass-thumb'),b=t.getBoundingClientRect();return Number(t.style.getPropertyValue('--ll-thumb-lift'))>.95&&Math.abs(b.x+b.width/2-${x})<1;})()`;
+  await until(thumbLifted('.ll-fullscreen-volume', volumeRest.x));
+  const volumeLens = await thumbState('.ll-fullscreen-volume');
+  assert.ok(volumeLens.lift > .95 && volumeLens.knob < .05 && (volumeLens.webgl || volumeLens.lens.includes('url(')),
+    `held volume knob lifts into a clear lens: ${JSON.stringify(volumeLens)}`);
+  assert.ok(Math.abs(volumeLens.x - volumeRest.x) < 1, 'the volume lens sits on the end of the fill under the pointer');
   await writeFile(resolve(out,'volume-active.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
   await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:volumeRest.x,y:volumeRest.y,button:'left',clickCount:1});
   await until(`Math.abs(document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height - ${volumeRest.height}) < .5`);
   assert.ok(Math.abs(await evaluate(`document.querySelector('.ll-fullscreen-volume input').getBoundingClientRect().height`)-volumeRest.height)<.5,'pointer release restores compact volume');
+  await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000'`);
+  const volumeKnob = await thumbState('.ll-fullscreen-volume');
+  assert.ok(volumeKnob.lift === 0 && volumeKnob.knob === 1, 'released volume lens sinks back into a solid knob');
+  const volumeDrag = await evaluate(`(()=>{const e=document.querySelector('.ll-fullscreen-volume input'),r=e.getBoundingClientRect(),inset=parseFloat(e.style.getPropertyValue('--ll-thumb-inset'))||0;return{left:r.x+inset,width:r.width-inset*2,y:r.y+r.height/2,changes:volumeChanges.length};})()`);
+  const volumeClick = async x => {
+    const point = { x, y: volumeDrag.y, button: 'left', clickCount: 1 };
+    await command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+    await command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  };
+  await volumeClick(volumeDrag.left + volumeDrag.width * .25 + 4);
+  assert.equal(await evaluate('fixtureVolume'), .25, 'grabbing the knob off center keeps its value');
+  await volumeClick(volumeDrag.left + volumeDrag.width * .78);
+  assert.ok(Math.abs(await evaluate('fixtureVolume') - .78) < .01, 'a quick click sets volume by release');
+  await volumeClick(volumeDrag.left + volumeDrag.width * .25);
+  assert.ok(Math.abs(await evaluate('fixtureVolume') - .25) < .01, 'a second click can return to the previous volume while the knob is moving');
+  await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000' && !document.querySelector('.ll-volume-active')`);
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:volumeDrag.left+volumeDrag.width*.4,y:volumeDrag.y,button:'left',clickCount:1});
+  await until(`Math.abs(fixtureVolume - .4) < .02`);
+  const dragStart = await evaluate('[volumeChanges.length, performance.now()]');
+  for (let step = 1; step <= 12; step++) {
+    await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:volumeDrag.left+volumeDrag.width*(.4+step*.025),y:volumeDrag.y,button:'left',buttons:1});
+  }
+  const dragSent = await evaluate(`[volumeChanges.length - ${dragStart[0]}, performance.now() - ${dragStart[1]}]`);
+  assert.ok(dragSent[0] <= Math.ceil(dragSent[1] * 60 / 1000) + 1, `a volume drag sends Spotify at most 60 calls a second: ${dragSent[0]} calls in ${dragSent[1].toFixed(0)} ms`);
+  // Halfway between two 1% steps, where a lens chasing the input's value would sit half a step off.
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:volumeDrag.left+volumeDrag.width*.505,y:volumeDrag.y,button:'left',buttons:1});
+  const volumeFill = `parseFloat(document.querySelector('.ll-fullscreen-volume input').style.getPropertyValue('--ll-fill'))`;
+  await until(`Math.abs(${volumeFill} - 50.5) < .1`);
+  assert.ok(Math.abs(await evaluate(volumeFill) - 50.5) < .1, 'a dragged volume lens follows the pointer, not the 1% steps');
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:volumeDrag.left+volumeDrag.width*.505,y:volumeDrag.y,button:'left',clickCount:1});
+  assert.ok(Math.abs(await evaluate('fixtureVolume') - .505) < .01, 'releasing a volume drag sends where it ended at once');
+  await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000'`);
+  await evaluate(`Spicetify.Player.setVolume(.25);volumeChanges.splice(${volumeDrag.changes});document.activeElement.blur();`);
+  await until(`document.querySelector('.ll-fullscreen-volume input').value === '0.25'`);
+  const seekBox = await evaluate(`document.querySelector('.ll-fullscreen-timeline input').getBoundingClientRect().toJSON()`);
+  const seekBefore = await evaluate(`({progress:Spicetify.Player.getProgress(),seeks:fixture.seeks.length})`);
+  const seekAt = { x: seekBox.x + seekBox.width * .6, y: seekBox.y + seekBox.height / 2 };
+  assert.equal((await thumbState('.ll-fullscreen-timeline')).opacity, 0, 'the seek bar shows no knob at rest');
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',...seekAt,button:'left',clickCount:1});
+  await until(thumbLifted('.ll-fullscreen-timeline', seekAt.x));
+  const seekLens = await thumbState('.ll-fullscreen-timeline');
+  assert.ok(seekLens.lift > .95 && seekLens.opacity === 1 && Math.abs(seekLens.x - seekAt.x) < 1,
+    `holding the seek bar raises a lens under the pointer: ${JSON.stringify(seekLens)}`);
+  assert.ok(Math.abs(parseFloat(await evaluate(`document.querySelector('.ll-fullscreen-timeline input').style.getPropertyValue('--ll-fill')`)) - 60) < .5,
+    'the played part ends under the seek lens');
+  await writeFile(resolve(out,'seek-lens.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',...seekAt,button:'left',clickCount:1});
+  await until(`getComputedStyle(document.querySelector('.ll-fullscreen-timeline .ll-glass-thumb')).opacity === '0'`);
+  assert.equal((await thumbState('.ll-fullscreen-timeline')).opacity, 0, 'the seek lens sinks away on release');
+  await until(`document.querySelector('.ll-fullscreen-timeline input').style.getPropertyValue('--ll-fill') === ''`);
+  assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-timeline input').style.getPropertyValue('--ll-fill')`), '',
+    'with the lens gone, the played part follows playback again');
+  await evaluate(`Spicetify.Player.seek(${seekBefore.progress});fixture.seeks.splice(${seekBefore.seeks});document.activeElement.blur();`);
+  const glassLayer = '.ll-fullscreen > canvas:not(.ll-background)';
+  await until(`document.querySelector('.ll-fullscreen-exit')?.hasAttribute('data-web-glass') === true`);
+  const hasTransportWebGL = await evaluate("!!document.createElement('canvas').getContext('webgl2')");
+  if (hasTransportWebGL) {
+    await until(`document.querySelector('${glassLayer}')?.style.display === 'block'`);
+    assert.equal(await evaluate(`document.querySelectorAll('${glassLayer}').length`), 1, 'fullscreen controls share one WebGL2 glass canvas');
+    assert.equal(await evaluate(`document.querySelectorAll('.ll-fullscreen button[data-web-glass]').length`), 1,
+      'only visible permanent chips carry data-web-glass at rest');
+    assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-fullscreen-exit'), '::after').content`), 'none',
+      'web-glass buttons suppress the CSS ::after rim so rims do not double up');
+    assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-play').hasAttribute('data-web-glass')`), false,
+      'primary transport glyphs stay bare at rest without permanent glass orbs');
+    assert.equal(await evaluate(`document.querySelector('.ll-track-like').hasAttribute('data-web-glass')`), false,
+      'hidden buttons do not retain stale web-glass attributes');
+    // ThumbGlass falls back to LiveGlass on WebGL context loss and lazily resumes WebGL2 on restore.
+    await command('Input.dispatchMouseEvent',{type:'mousePressed',x:volumeRest.x,y:volumeRest.y,button:'left',clickCount:1});
+    await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').dataset.webGlassThumb === 'webgl2' && document.querySelector('.ll-fullscreen-volume .ll-thumb-glass')?.style.display === 'block'`);
+    const canLoseThumbContext = await evaluate(`(() => {
+      const c = document.querySelector('.ll-fullscreen-volume .ll-thumb-glass');
+      const ext = c?.getContext('webgl2')?.getExtension('WEBGL_lose_context');
+      if (!ext) return false;
+      window.__thumbLoseExt = ext;
+      ext.loseContext();
+      return true;
+    })()`);
+    assert.equal(canLoseThumbContext, true, 'volume thumb exposes WEBGL_lose_context in headless Chrome');
+    await until(`!document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').hasAttribute('data-web-glass-thumb') && document.querySelector('.ll-fullscreen-volume .ll-thumb-glass').style.display === 'none'`);
+    await evaluate(`document.dispatchEvent(new PointerEvent('pointermove', { clientX: ${volumeRest.x}, clientY: ${volumeRest.y} }))`);
+    await until(`Number(document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-light')) > .5`);
+    assert.ok(await evaluate(`getComputedStyle(document.querySelector('.ll-fullscreen-volume .ll-glass-thumb')).backdropFilter.includes('url(')`),
+      'CSS/SVG LiveGlass fallback stays active while thumb WebGL context is lost');
+    await evaluate(`window.__thumbLoseExt.restoreContext(); delete window.__thumbLoseExt;`);
+    await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').dataset.webGlassThumb === 'webgl2' && document.querySelector('.ll-fullscreen-volume .ll-thumb-glass').style.display === 'block' && document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-light') === ''`);
+    await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:volumeRest.x,y:volumeRest.y,button:'left',clickCount:1});
+    await evaluate(`document.activeElement?.blur(); document.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: null }));`);
+    await until(`document.querySelector('.ll-fullscreen-volume .ll-glass-thumb').style.getPropertyValue('--ll-thumb-lift') === '0.000' && !document.querySelector('.ll-volume-active')`);
+    // TransportGlass pauses sampling during transient WebGL context loss (no retry/latch on redraws) and recovers on restore (playing and paused).
+    try {
+      const canLoseTransport = await evaluate(`(() => {
+        const c = document.querySelector('${glassLayer}');
+        const ext = c?.getContext('webgl2')?.getExtension('WEBGL_lose_context');
+        if (!ext) return false;
+        window.__transportLoseExt = ext;
+        window.__transportCanvas = c;
+        window.__origGetContextLoss = HTMLCanvasElement.prototype.getContext;
+        window.__transportRetriesDuringLoss = 0;
+        HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+          if (this === window.__transportCanvas && type === 'webgl2') window.__transportRetriesDuringLoss++;
+          return window.__origGetContextLoss.call(this, type, ...args);
+        };
+        ext.loseContext();
+        return true;
+      })()`);
+      assert.equal(canLoseTransport, true, 'transport glass canvas exposes WEBGL_lose_context in headless Chrome');
+      await until(`!document.querySelector('.ll-fullscreen')?.dataset.webglGlass && document.querySelector('${glassLayer}')?.style.display === 'none'`);
+      for (let i = 1; i <= 4; i++) {
+        await wait(80);
+        await evaluate(`fixture.view.background?.onRedraw?.(performance.now() + ${i * 100}, 16)`);
+      }
+      const duringLoss = await evaluate(`(() => {
+        const exit = document.querySelector('.ll-fullscreen-exit');
+        const r = exit.getBoundingClientRect();
+        document.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+        return {
+          retries: window.__transportRetriesDuringLoss,
+          active: document.querySelector('.ll-fullscreen')?.dataset.webglGlass ?? null,
+          lens: getComputedStyle(exit).backdropFilter,
+        };
+      })()`);
+      await until(`Number(document.querySelector('.ll-fullscreen-exit').style.getPropertyValue('--ll-light')) > .9`);
+      assert.ok(duringLoss.retries === 0 && duringLoss.active === null && duringLoss.lens.includes('url('),
+        `intervening AMLL redraws during transport context loss perform zero retries and keep CSS/SVG fallback active: ${JSON.stringify(duringLoss)}`);
+      await evaluate(`window.__transportLoseExt.restoreContext(); fixture.view.background?.onRedraw?.(performance.now() + 600, 16);`);
+      await until(`document.querySelector('.ll-fullscreen')?.dataset.webglGlass === 'true' && document.querySelector('.ll-fullscreen-exit')?.dataset.webGlass === 'webgl2' && document.querySelector('${glassLayer}')?.style.display === 'block'`);
+      // Paused recovery: restore while AMLL is paused must recover without unpausing AMLL.
+      await evaluate(`fixture.view.background.pause(); window.__transportLoseExt.loseContext();`);
+      await until(`!document.querySelector('.ll-fullscreen')?.dataset.webglGlass && document.querySelector('${glassLayer}')?.style.display === 'none'`);
+      await evaluate(`window.__transportLoseExt.restoreContext();`);
+      await until(`document.querySelector('.ll-fullscreen')?.dataset.webglGlass === 'true' && document.querySelector('.ll-fullscreen-exit')?.dataset.webGlass === 'webgl2' && document.querySelector('${glassLayer}')?.style.display === 'block'`);
+      assert.equal(await evaluate(`!!fixture.view.background.paused`), true, 'paused transport context recovery does not unpause AMLL');
+      await evaluate(`fixture.view.background.resume();`);
+      // Independent AMLL loss tracking + valid-frame verification before recovery.
+      await evaluate(`(() => {
+        const bg = document.querySelector('.ll-fullscreen > canvas.ll-background');
+        bg.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+      })()`);
+      await until(`!document.querySelector('.ll-fullscreen')?.dataset.webglGlass && document.querySelector('${glassLayer}')?.style.display === 'none'`);
+      // Transport loss + restore while AMLL is still lost must remain in fallback until AMLL also recovers.
+      await evaluate(`window.__transportLoseExt.loseContext();`);
+      await wait(60);
+      await evaluate(`window.__transportLoseExt.restoreContext(); fixture.view.background?.onRedraw?.(performance.now() + 900, 16);`);
+      await wait(80);
+      assert.equal(await evaluate(`document.querySelector('.ll-fullscreen')?.dataset.webglGlass ?? null`), null,
+        'transport glass stays suspended while AMLL source context is still lost');
+      // Restoring AMLL with a blank/transparent source frame must not declare recovery until a valid frame is drawn.
+      await evaluate(`(() => {
+        const bg = document.querySelector('.ll-fullscreen > canvas.ll-background');
+        window.__origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+        CanvasRenderingContext2D.prototype.getImageData = function(x, y, w, h) {
+          return new ImageData(w, h);
+        };
+        bg.dispatchEvent(new Event('webglcontextrestored'));
+        fixture.view.background?.onRedraw?.(performance.now() + 1100, 16);
+      })()`);
+      await wait(80);
+      assert.equal(await evaluate(`document.querySelector('.ll-fullscreen')?.dataset.webglGlass ?? null`), null,
+        'AMLL context restore without valid source pixels does not declare transport recovery');
+      await evaluate(`(() => {
+        CanvasRenderingContext2D.prototype.getImageData = window.__origGetImageData;
+        delete window.__origGetImageData;
+        fixture.view.background?.onRedraw?.(performance.now() + 1300, 16);
+      })()`);
+      await until(`document.querySelector('.ll-fullscreen')?.dataset.webglGlass === 'true' && document.querySelector('${glassLayer}')?.style.display === 'block'`);
+    } finally {
+      await evaluate(`(() => {
+        if (window.__origGetContextLoss) {
+          HTMLCanvasElement.prototype.getContext = window.__origGetContextLoss;
+          delete window.__origGetContextLoss;
+        }
+        if (window.__origGetImageData) {
+          CanvasRenderingContext2D.prototype.getImageData = window.__origGetImageData;
+          delete window.__origGetImageData;
+        }
+        delete window.__transportLoseExt;
+        delete window.__transportCanvas;
+        delete window.__transportRetriesDuringLoss;
+        fixture.view.background?.resume?.();
+        document.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: null }));
+      })()`);
+    }
+  }
+  // A failed fullscreen WebGL2 init must latch before sampling, keep CSS/SVG fallback active, and retry on fresh mount.
+  try {
+    await evaluate(`(() => {
+      fixture.setLiquidGlassOn(false);
+      window.__origGetContext = HTMLCanvasElement.prototype.getContext;
+      window.__wgInitAttempts = 0;
+      HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+        if (type === 'webgl2' && !this.classList.contains('ll-background')) {
+          window.__wgInitAttempts++;
+          return null;
+        }
+        return window.__origGetContext.call(this, type, ...args);
+      };
+      fixture.setLiquidGlassOn(true);
+    })()`);
+    await until(`window.__wgInitAttempts >= 1`);
+    for (let i = 1; i <= 4; i++) {
+      await wait(80);
+      await evaluate(`fixture.view.background?.onRedraw?.(performance.now() + ${i * 100}, 16)`);
+    }
+    await wait(80);
+    const failedGlass = await evaluate(`(() => {
+      const exit = document.querySelector('.ll-fullscreen-exit');
+      const r = exit.getBoundingClientRect();
+      document.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+      return {
+        attempts: window.__wgInitAttempts,
+        active: document.querySelector('.ll-fullscreen')?.dataset.webglGlass ?? null,
+        tagged: document.querySelectorAll('.ll-fullscreen [data-web-glass]').length,
+        lens: getComputedStyle(exit).backdropFilter,
+      };
+    })()`);
+    await until(`Number(document.querySelector('.ll-fullscreen-exit').style.getPropertyValue('--ll-light')) > .9`);
+    assert.ok(failedGlass.attempts === 1 && failedGlass.active === null && failedGlass.tagged === 0 && failedGlass.lens.includes('url('),
+      `failed WebGL2 init latches after one attempt and keeps CSS/SVG fallback active: ${JSON.stringify(failedGlass)}`);
+  } finally {
+    await evaluate(`(() => {
+      if (window.__origGetContext) {
+        HTMLCanvasElement.prototype.getContext = window.__origGetContext;
+        delete window.__origGetContext;
+      }
+      delete window.__wgInitAttempts;
+      document.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: null }));
+    })()`);
+  }
+  await evaluate(`fixture.setLiquidGlassOn(false); fixture.setLiquidGlassOn(true);`);
+  if (hasTransportWebGL) {
+    await until(`document.querySelector('.ll-fullscreen')?.dataset.webglGlass === 'true' && document.querySelector('.ll-fullscreen-exit')?.dataset.webGlass === 'webgl2' && document.querySelector('${glassLayer}')?.style.display === 'block'`);
+  }
+  const pressState = `(()=>{const b=document.querySelector('.ll-fullscreen-next'),cs=getComputedStyle(b),s=b.style.scale.split(' ').map(Number),t=b.style.translate.split(' ').map(parseFloat),i=b.querySelector('svg').getBoundingClientRect();return{press:Number(b.style.getPropertyValue('--ll-press')),wgScale:parseFloat(cs.getPropertyValue('--web-glass-scale'))||1,wgX:parseFloat(cs.getPropertyValue('--web-glass-x'))||0,wgY:parseFloat(cs.getPropertyValue('--web-glass-y'))||0,sx:s[0]||1,sy:s[1]??s[0]??1,tx:t[0]||0,ty:t[1]||0,pressing:b.classList.contains('ll-pressing'),lens:cs.backdropFilter,layer:b.hasAttribute('data-web-glass') && document.querySelector('${glassLayer}')?.style.display === 'block',icon:i.width/i.height,iconX:i.x+i.width/2};})()`;
+  const pressRest = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-next').getBoundingClientRect(),i=document.querySelector('.ll-fullscreen-next svg').getBoundingClientRect();const e=document.querySelector('.ll-fullscreen-next'),k=parseFloat(getComputedStyle(e).getPropertyValue('--ll-fullscreen-scale'))||1;return{x:b.x+b.width/2,y:b.y+b.height/2,width:b.width,w:e.offsetWidth,h:e.offsetHeight,limit:Math.min(Math.max(e.offsetHeight*.42,8*k),18*k),icon:i.width/i.height,iconX:i.x+i.width/2,calls:transportCalls.length};})()`);
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:pressRest.x,y:pressRest.y,button:'left',clickCount:1});
+  await until(`${pressState}.wgScale > 1.05 || ${pressState}.press > .95`);
+  const pressHeld = await evaluate(pressState);
+  if (pressHeld.layer) {
+    assert.ok(pressHeld.wgScale > 1.05 && !pressHeld.pressing && pressHeld.sx === 1 && pressHeld.tx === 0,
+      `web-glass drives transport press without GlassPress fighting the button box: ${JSON.stringify(pressHeld)}`);
+  } else {
+    assert.ok(pressHeld.pressing && pressHeld.sx > 1.05 && Math.abs((pressHeld.sx - 1) * pressRest.w - (pressHeld.sy - 1) * pressRest.h) < .2 && pressHeld.lens !== 'none',
+      `a held button swells by the same amount each way, as glass: ${JSON.stringify(pressHeld)}`);
+  }
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:pressRest.x+pressRest.width*2,y:pressRest.y,button:'left',buttons:1});
+  await wait(400);
+  const pressPulled = await evaluate(pressState);
+  if (pressPulled.layer) {
+    assert.ok(pressPulled.wgX > 2 && Math.abs(pressPulled.wgY) < .5 && pressPulled.iconX - pressRest.iconX > 2,
+      `dragging off a held button pulls its web-glass and icon together: ${JSON.stringify(pressPulled)}`);
+    assert.ok(pressPulled.wgX < pressRest.limit / 2, `the pull gives like rubber, under half its ${pressRest.limit}px limit`);
+  } else {
+    assert.ok(pressPulled.tx > 2 && Math.abs(pressPulled.ty) < .5 && pressPulled.sx > pressPulled.sy && pressPulled.lens !== 'none',
+      `dragging off a held button pulls its glass along: ${JSON.stringify(pressPulled)}`);
+    assert.ok(pressPulled.tx < pressRest.limit / 2, `the pull gives like rubber, under half its ${pressRest.limit}px limit`);
+  }
+  assert.ok(Math.abs(pressPulled.icon - pressRest.icon) < .02, 'the icon keeps its shape while the glass stretches');
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:pressRest.x+pressRest.width*2,y:pressRest.y,button:'left',clickCount:1});
+  await until(`(()=>{const b=document.querySelector('.ll-fullscreen-next'),cs=getComputedStyle(b);return !b.classList.contains('ll-pressing')&&b.style.scale===''&&b.style.translate===''&&cs.getPropertyValue('--web-glass-scale').trim()===''&&cs.getPropertyValue('--web-glass-x').trim()==='';})()`);
+  assert.equal(await evaluate('transportCalls.length'), pressRest.calls, 'releasing off the button does not press it');
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:pressRest.x,y:pressRest.y,button:'left',clickCount:1});
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:pressRest.x,y:pressRest.y,button:'left',clickCount:1});
+  assert.deepEqual(await evaluate(`transportCalls.slice(${pressRest.calls})`), ['next'], 'a quick press still clicks the button');
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
+  await until(`(()=>{const b=document.querySelector('.ll-fullscreen-next'),cs=getComputedStyle(b);return b.style.scale===''&&cs.getPropertyValue('--web-glass-scale').trim()===''&&!b.hasAttribute('data-web-glass');})()`);
+  const exitRest = await evaluate(`(()=>{const r=document.querySelector('.ll-fullscreen-exit').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+  await command('Input.dispatchMouseEvent',{type:'mousePressed',x:exitRest.x,y:exitRest.y,button:'left',clickCount:1});
+  await until(`(()=>{const b=document.querySelector('.ll-fullscreen-exit'),cs=getComputedStyle(b);return (parseFloat(cs.getPropertyValue('--web-glass-scale'))||1) > 1.05 || Number(b.style.getPropertyValue('--ll-press')) > .9;})()`);
+  const exitHeld = await evaluate(`(()=>{const b=document.querySelector('.ll-fullscreen-exit'),cs=getComputedStyle(b),r=b.getBoundingClientRect(),s=b.style.scale.split(' ').map(Number);return{y:r.y+r.height/2,sx:s[0]||1,wgScale:parseFloat(cs.getPropertyValue('--web-glass-scale'))||1};})()`);
+  assert.ok((exitHeld.wgScale > 1.05 || exitHeld.sx > 1.05) && Math.abs(exitHeld.y - exitRest.y) < 2,
+    `pressing the exit button swells it in place without jumping vertically: ${JSON.stringify({ exitRest, exitHeld })}`);
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:exitRest.x+80,y:exitRest.y,button:'left',buttons:1});
+  await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:exitRest.x+80,y:exitRest.y,button:'left',clickCount:1});
+  await until(`(()=>{const b=document.querySelector('.ll-fullscreen-exit'),cs=getComputedStyle(b);return b.style.scale===''&&cs.getPropertyValue('--web-glass-scale').trim()==='';})()`);
+  await evaluate(`transportCalls.splice(${pressRest.calls});document.activeElement.blur();`);
   await evaluate(`document.querySelector('.ll-fullscreen-mute-btn').focus()`);
   await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
   await command('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
@@ -1365,7 +1889,6 @@ try {
   await command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
   assert.ok(await evaluate(`parseFloat(getComputedStyle(document.querySelector('.ll-fullscreen-volume')).transitionDuration)>0`),'system motion preference preserves volume animation');
   assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-mute-silent')).transitionDuration`),'0.16s','system motion preference preserves mute animation');
-  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-track-menu')).animationName`),'ll-track-menu-open','system motion preference preserves menu animation');
   await command('Emulation.setEmulatedMedia',{features:[]});
   await evaluate(`document.activeElement.blur()`);
   await wait(220); await until(`document.querySelector('.ll-fullscreen-timeline').getBoundingClientRect().top >= document.querySelector('.ll-track-cover').getBoundingClientRect().bottom`);
@@ -1389,6 +1912,8 @@ try {
   await evaluate(`fixture.view.updateTrack({name:'Missing cover',metadata:{}})`);
   await wait(150); await untilArtwork(true);
   assert.equal(await artworkVisible(),true,'fullscreen retains artwork space when image is unavailable');
+  assert.equal(await evaluate("document.querySelectorAll('.ll-fullscreen > canvas:not(.ll-background), .ll-fullscreen [data-web-glass]').length"), 0,
+    'missing artwork removes the glass layer and restores native transport styles');
   assert.ok(await evaluate(`document.querySelector('.ll-fullscreen-timeline').getBoundingClientRect().height>0`),'missing artwork does not hide playback');
   // Pointer light reaches only nearby glass; distant surfaces are switched off once, then not rewritten on every move.
   const pointAtExit = dy => `(()=>{const r=document.querySelector('.ll-fullscreen-exit').getBoundingClientRect();document.dispatchEvent(new PointerEvent('pointermove',{clientX:r.left+r.width/2,clientY:r.top+r.height/2+${dy}}));})()`;
@@ -1458,13 +1983,68 @@ try {
     await until(`!!document.fullscreenElement?.matches('#liquid-lyrics-overlay')`);
   }
   // Full screen draws only the full-screen element, so a sheet outside it would stay hidden.
-  await evaluate('fixture.openSettings()');
+  const settingsForming = await evaluate(`(()=>{fixture.setLiquidGlassOn(true);const c=document.querySelector('.ll-fullscreen-exit');c.focus();fixture.openSettings();const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect(),b=c.getBoundingClientRect();return{morphing:s.classList.contains('ll-morphing'),gap:Math.hypot(r.left+r.width/2-b.left-b.width/2,r.top+r.height/2-b.top-b.height/2),offsetTop:s.offsetTop,sheet:[r.left,r.top,r.width,r.height].map(Math.round),control:[b.left,b.top,b.width,b.height].map(Math.round)};})()`);
+  assert.ok(settingsForming.morphing && settingsForming.gap < 2, `settings grow out of the control that opened them: ${JSON.stringify(settingsForming)}`);
+  await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
+  const settingsSettled = await evaluate(`(()=>{const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect();return{offsetTop:s.offsetTop,centerGap:Math.abs(r.top+r.height/2-innerHeight/2),hasSurface:!!document.querySelector('.ll-morph-surface')};})()`);
+  assert.ok(settingsSettled.offsetTop === settingsForming.offsetTop && settingsSettled.centerGap < 2 && !settingsSettled.hasSurface,
+    `settings stay centered with zero vertical shift after opening: ${JSON.stringify({ settingsForming, settingsSettled })}`);
   assert.equal(await evaluate("document.fullscreenElement.contains(document.querySelector('.ll-settings-backdrop'))"),true,'settings open on top of full screen');
   await evaluate('document.exitFullscreen()');
   await wait(200); await until(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`),true,'browser exit restores main view');
   assert.equal(await evaluate("document.querySelector('.ll-settings-backdrop')?.parentElement===document.body"),true,'open settings move out when full screen ends');
   await evaluate('fixture.closeSettings()');
+  const settingsClosing = await evaluate(`(()=>{const b=document.querySelector('.ll-settings-backdrop');return{shown:!!b,closing:b?.classList.contains('ll-settings-closing'),inert:b?.querySelector('.ll-settings').inert};})()`);
+  assert.ok(settingsClosing.shown && settingsClosing.closing && settingsClosing.inert, `closed settings shrink away without taking input: ${JSON.stringify(settingsClosing)}`);
+  await until(`document.querySelector('.ll-settings-backdrop')===null`);
+  assert.equal(await evaluate(`document.querySelector('.ll-settings-backdrop')`), null, 'closed settings are removed once they have shrunk away');
+  const liquidGlassSwitch = `[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Liquid Glass').querySelector('.ll-settings-switch')`;
+  const debugSwitch = `[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Debug logging').querySelector('.ll-settings-switch')`;
+  const sheetGlass = `getComputedStyle(document.querySelector('.ll-settings')).backdropFilter`;
+  await evaluate(`fixture.setLiquidGlassOn(false);localStorage.removeItem('liquid-lyrics:liquid-glass');fixture.openSettings()`);
+  assert.equal(await evaluate(`document.querySelector('.ll-settings').classList.contains('ll-morphing')`), false, 'with the experiment off, settings open as before');
+  assert.equal(await evaluate(`[...document.querySelectorAll('.ll-settings-label')].some(l => l.textContent === 'Glass pop-out menus' || l.textContent === 'Clear glass menus')`), false, 'separate pop-out and clear glass switches are replaced by the single Liquid Glass switch');
+  assert.ok(await evaluate(`${liquidGlassSwitch}.getAttribute('aria-checked') === 'false' && ${sheetGlass}.includes('brightness(0.9)') && !document.querySelector('.ll-glass-switch') && !document.querySelector('.ll-glass-segmented')`),
+    'Liquid Glass is off by default with classic grey glass and plain controls');
+  await evaluate(`${liquidGlassSwitch}.click()`);
+  assert.ok(await evaluate(`localStorage.getItem('liquid-lyrics:liquid-glass') === 'on' && document.documentElement.classList.contains('ll-liquid-glass') && ${sheetGlass}.includes('brightness(0.38)') && !!document.querySelector('.ll-glass-switch') && !!document.querySelector('.ll-glass-segmented')`),
+    'turning Liquid Glass on enables clear glass menus, glass switches, and glass segmented controls live');
+  // The switch's knob is the slider's lens: a press lifts it clear in place, and the change carries it across.
+  const knobState = `(()=>{const t=${debugSwitch},k=t.querySelector('.ll-glass-thumb'),r=k.getBoundingClientRect(),b=t.getBoundingClientRect();return{lift:Number(k.style.getPropertyValue('--ll-thumb-lift')),knob:Number(k.style.getPropertyValue('--ll-knob')),on:Number(t.style.getPropertyValue('--ll-switch-on')),x:r.left+r.width/2-b.left,lens:getComputedStyle(k).backdropFilter};})()`;
+  const knobRest = await evaluate(`(()=>{const t=${debugSwitch};t.scrollIntoView({block:'center'});const b=t.getBoundingClientRect();return{x:b.left+b.width/2,y:b.top+b.height/2,state:${knobState}};})()`);
+  assert.ok(knobRest.state.knob > .99 && knobRest.state.lift === 0 && knobRest.state.on === 0 && Math.abs(knobRest.state.x - 12) < 1,
+    `an off switch shows a solid knob at its start: ${JSON.stringify(knobRest)}`);
+  const { knobHeld, knobCrossing } = await withAnimationClock(async clock => {
+    await command('Input.dispatchMouseEvent',{type:'mousePressed',x:knobRest.x,y:knobRest.y,button:'left',clickCount:1});
+    const lifted = await clock.stepUntil(`${knobState}.lift > .9`, 50);
+    assert.equal(lifted, true, 'a held switch reaches lifted state within 50 stepped frames');
+    const held = await evaluate(knobState);
+    await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:knobRest.x,y:knobRest.y,button:'left',clickCount:1});
+    const crossing = await clock.step(knobState, 22);
+    return { knobHeld: held, knobCrossing: crossing };
+  });
+  assert.ok(knobHeld.knob < .05 && Math.abs(knobHeld.x - 12) < 1 && knobHeld.lens.includes('url('),
+    `a held switch lifts its knob into a clear lens where it is: ${JSON.stringify(knobHeld)}`);
+  assert.ok(knobCrossing.some(f => f.x > 16 && f.x < 24 && f.lift > .5 && f.on > .1 && f.on < .9),
+    `the knob crosses lifted while the on colour fills in: ${JSON.stringify(knobCrossing.slice(0, 8))}`);
+  await until(`(s=>s.lift===0&&s.on===1)(${knobState})`);
+  const knobOn = await evaluate(knobState);
+  assert.ok(knobOn.knob > .99 && Math.abs(knobOn.x - 28) < 1, `and settles as a solid knob at the end: ${JSON.stringify(knobOn)}`);
+  await evaluate(`${debugSwitch}.click()`);
+  const showButton = `[...document.querySelectorAll('.ll-settings-action')].find(b=>b.textContent==='Show')`;
+  const notesForming = await evaluate(`(()=>{const b=${showButton}.getBoundingClientRect();${showButton}.click();{const n=document.querySelector('.ll-update-notice'),r=n.getBoundingClientRect(),inset=/inset\\((\\S+)px (\\S+)px/.exec(n.style.clipPath);return{settings:!!document.querySelector('.ll-settings-backdrop'),morphing:n.classList.contains('ll-morphing'),gap:Math.hypot(r.left+r.width/2-b.left-b.width/2,r.top+r.height/2-b.top-b.height/2),width:inset?r.width-2*parseFloat(inset[2]):r.width,button:b.width};}})()`);
+  assert.ok(!notesForming.settings && notesForming.morphing && notesForming.gap < 2 && Math.abs(notesForming.width - notesForming.button) < 2,
+    `the update notes grow out of the Show button, and Settings hands over to them: ${JSON.stringify(notesForming)}`);
+  await until(`!document.querySelector('.ll-update-notice').classList.contains('ll-morphing')`);
+  await evaluate('fixture.closeNotes()');
+  await evaluate('fixture.openSettings()');
+  await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
+  await evaluate(`${liquidGlassSwitch}.click()`);
+  assert.ok(await evaluate(`localStorage.getItem('liquid-lyrics:liquid-glass') === 'off' && !document.documentElement.classList.contains('ll-liquid-glass') && ${sheetGlass}.includes('brightness(0.9)') && !document.querySelector('.ll-glass-switch') && !document.querySelector('.ll-glass-segmented')`),
+    'turning Liquid Glass off restores classic grey glass and plain controls live');
+  await evaluate('fixture.closeSettings()');
+  assert.equal(await evaluate(`document.querySelector('.ll-settings-backdrop')`), null, 'with the experiment off, settings close at once');
   // Toggling romanization settings must leave non-romanized songs untouched, while still updating romanized ones.
   await evaluate(`(() => {
     localStorage.removeItem('liquid-lyrics:romanization');
@@ -1506,6 +2086,45 @@ try {
   await evaluate(`[...document.querySelectorAll('.ll-settings-segmented button')].find(button => button.textContent === 'Above').click()`);
   assert.equal(await evaluate("fixture.view.player.currentLyricGroups[0]?.mainLine.getLine().words[0]?.ruby?.[0]?.word"),
     'kimi', 'changing romanization position rebuilds romanized lyrics');
+  // The chosen position is a white pill that slides between the labels as the slider's lens when Liquid Glass is on.
+  await evaluate(`fixture.setLiquidGlassOn(true)`);
+  const pillState = `(()=>{const g=document.querySelector('.ll-glass-segmented'),f=g.querySelector('.ll-segmented-face'),l=g.querySelector('.ll-glass-thumb'),m=/inset\\(([-\\d.]+)px ([-\\d.]+)px ([-\\d.]+)px ([-\\d.]+)px/.exec(f.style.clipPath),w=g.offsetWidth,left=+m[4],right=w-+m[2];return{center:(left+right)/2,width:right-left,lift:Number(l.style.getPropertyValue('--ll-thumb-lift')),lens:Number(l.style.opacity),face:Number(f.style.getPropertyValue('--ll-face'))};})()`;
+  const cellOf = label => `(b=>({center:b.offsetLeft+b.offsetWidth/2,width:b.offsetWidth}))([...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent===${JSON.stringify(label)}))`;
+  const [above, below] = [await evaluate(cellOf('Above')), await evaluate(cellOf('Below'))];
+  // The position just changed to Above, so the pill may still be on its way there.
+  const restingAt = cell => `(s=>s.lift===0&&Math.abs(s.center-${cell.center})<.05&&Math.abs(s.width-${cell.width})<.05)(${pillState})`;
+  await until(restingAt(above));
+  const pillRest = await evaluate(pillState);
+  assert.ok(Math.abs(pillRest.center - above.center) < 1 && Math.abs(pillRest.width - above.width) < 1 && pillRest.lens === 0,
+    `the pill rests under the chosen position, with no lens: ${JSON.stringify({ pillRest, above })}`);
+  const belowPoint = await evaluate(`(()=>{const b=[...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent==='Below');b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+  assert.equal(await evaluate(`document.querySelector('.ll-glass-segmented .ll-segmented-face').textContent`), '',
+    'the lens must not carry a second copy of the position labels across the buttons');
+  const labelScale = `Number(getComputedStyle(document.querySelector('.ll-glass-segmented button[aria-pressed=true] span')).scale) || 1`;
+  const { pillHeld, pillCrossing } = await withAnimationClock(async clock => {
+    await command('Input.dispatchMouseEvent',{type:'mousePressed',x:belowPoint.x,y:belowPoint.y,button:'left',clickCount:1});
+    const lifted = await clock.stepUntil(`${pillState}.lift > .9`, 50);
+    assert.equal(lifted, true, 'a held segmented pill reaches lifted state within 50 stepped frames');
+    const held = await evaluate(pillState);
+    assert.ok(await evaluate(labelScale) > 1.1, 'the lifted lens magnifies the selected label');
+    await command('Input.dispatchMouseEvent',{type:'mouseReleased',x:belowPoint.x,y:belowPoint.y,button:'left',clickCount:1});
+    const crossing = await clock.step(pillState, 26);
+    return { pillHeld: held, pillCrossing: crossing };
+  });
+  assert.ok(Math.abs(pillHeld.center - above.center) < 1 && pillHeld.lens === 1 && pillHeld.face < .9,
+    `a press lifts the pill into a lens where it is: ${JSON.stringify(pillHeld)}`);
+  const between = (x, a, b) => x > Math.min(a, b) + 4 && x < Math.max(a, b) - 4;
+  assert.ok(pillCrossing.some(f => between(f.center, above.center, below.center) && f.lift > .5),
+    `the pill crosses to the new position still lifted: ${JSON.stringify(pillCrossing.slice(0, 8))}`);
+  await until(restingAt(below));
+  const pillSettled = await evaluate(pillState);
+  assert.equal(await evaluate(labelScale), 1, 'the label returns to normal size when the pill settles');
+  assert.ok(Math.abs(pillSettled.center - below.center) < 1 && Math.abs(pillSettled.width - below.width) < 1 && pillSettled.lens === 0 &&
+    await evaluate(`[...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent==='Below').getAttribute('aria-pressed')`) === 'true',
+    `and settles under it at its width: ${JSON.stringify({ pillSettled, below })}`);
+  await evaluate(`[...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent==='Above').click()`);
+  await until(restingAt(above));
+  await evaluate(`fixture.setLiquidGlassOn(false);localStorage.removeItem('liquid-lyrics:liquid-glass')`);
   await evaluate(`[...document.querySelectorAll('.ll-settings-row')].find(row => row.querySelector('.ll-settings-label')?.textContent === 'Show romanization').querySelector('.ll-settings-switch').click()`);
   assert.equal(await evaluate("fixture.view.player.currentLyricGroups[0]?.mainLine.getLine().words[0]?.ruby"),
     undefined, 'turning romanization off removes it from romanized lyrics');

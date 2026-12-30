@@ -23,6 +23,7 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
+    "@abirwalker/web-glass": "0.2.1",
     "@applemusic-like-lyrics/core": "0.7.2"
   }
 }

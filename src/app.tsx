@@ -14,6 +14,8 @@ import { lyricsFiles } from './storage/lyrics-files';
 import { isAutoRomanizeOn, isJapaneseDictPromptDeclined, isRomanizationOn } from './storage/romanization-setting';
 import { needsUpdateNotice, usedBefore } from './storage/seen-version';
 import { defaultCache } from './storage/cache';
+import { applyLiquidGlass } from './storage/experiments';
+import type { Origin } from './renderer/glass-morph';
 import { showUpdateNotice } from './renderer/update-notice';
 import { closeJapaneseDictPrompt, showJapaneseDictPrompt } from './renderer/japanese-dict-prompt';
 import { SETTINGS_ICON, closeSettings, isSettingsOpen, openSettings } from './renderer/settings-panel';
@@ -96,9 +98,9 @@ async function main() {
     await defaultCache.clear();
     void controller.refetch(controller.getState().item ?? spicetify.Player.data?.item, false);
   };
-  const whatsNew = (offerRefresh = false) =>
-    showUpdateNotice(version, __LIQUID_LYRICS_CHANGES__, offerRefresh ? refreshSavedLyrics : undefined);
-  const whatsNewWithRefresh = async () => whatsNew(await defaultCache.hasLyricsWithoutRomanization());
+  const whatsNew = (offerRefresh = false, from?: Origin) =>
+    showUpdateNotice(version, __LIQUID_LYRICS_CHANGES__, offerRefresh ? refreshSavedLyrics : undefined, from);
+  const whatsNewWithRefresh = async (from?: Origin) => whatsNew(await defaultCache.hasLyricsWithoutRomanization(), from);
   const exposeCleanUp = () => { window.LiquidLyrics = { version, cleanUp, whatsNew }; };
 
   const yieldToLegacyCopy = () => {
@@ -122,6 +124,7 @@ async function main() {
   teardown.push(watchForLegacyCopy(yieldToLegacyCopy, instance));
   exposeCleanUp();
   teardown.push(() => { if (window.LiquidLyrics?.cleanUp === cleanUp) delete window.LiquidLyrics; });
+  teardown.push(applyLiquidGlass());
   scheduleCheck(false);
   const events = new AbortController();
   teardown.push(() => events.abort());
@@ -476,12 +479,12 @@ async function main() {
     teardown.push(() => delete window.refetchLyrics);
   }
 
-  function openSettingsPanel() {
+  function openSettingsPanel(from?: Origin) {
     const target = importTarget(controller.getState().item ?? spicetify.Player.data?.item);
     openSettings({
       version,
       reloadLyrics: () => void controller.refetch(controller.getState().item ?? spicetify.Player.data?.item, false),
-      showWhatsNew: () => void whatsNewWithRefresh().then(remove => teardown.push(remove)),
+      showWhatsNew: from => void whatsNewWithRefresh(from).then(remove => teardown.push(remove)),
       lyricsTarget: target,
       addLyricsFile: () => openLyricsFileSheet(target),
       applyRomanization: () => {
@@ -497,11 +500,11 @@ async function main() {
           controller.clearRomanization();
         }
       },
-    });
+    }, from);
   }
   teardown.push(closeSettings);
   teardown.push(closeJapaneseDictPrompt);
-  teardown.push(addProfileMenuItem('Liquid Lyrics settings', SETTINGS_ICON, openSettingsPanel));
+  teardown.push(addProfileMenuItem('Liquid Lyrics settings', SETTINGS_ICON, () => openSettingsPanel()));
 
   teardown.push(initPlayerListener(controller, spicetify));
 }
