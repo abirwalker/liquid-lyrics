@@ -1,6 +1,7 @@
 import { isLiquidGlassOn } from '../storage/experiments';
 import { GlassMorph, originOf, type Origin } from './glass-morph';
 import { GlassPress } from './glass-press';
+import { LiveGlass } from './live-glass';
 import { SETTINGS_ICON } from './settings-panel';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -33,6 +34,7 @@ export class TrackActions {
   readonly menu = document.createElement('div');
   readonly feedback = document.createElement('div');
   private feedbackTimer: ReturnType<typeof setTimeout> | undefined;
+  private feedbackGlass?: LiveGlass;
   private fxTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingHeart: { uri: string | undefined; liked: boolean; until: number } | undefined;
   private copyRequest = 0;
@@ -204,6 +206,7 @@ export class TrackActions {
     this.press.dispose();
     this.morph.dispose();
     clearTimeout(this.feedbackTimer);
+    this.feedbackGlass?.dispose();
     clearTimeout(this.fxTimer);
     this.pendingHeart = undefined;
     this.feedback.remove();
@@ -224,7 +227,12 @@ export class TrackActions {
     label.textContent = message;
     this.feedback.replaceChildren(icon, label);
     this.feedback.hidden = false;
-    this.feedbackTimer = setTimeout(() => { this.feedback.hidden = true; }, 2500);
+    if (isLiquidGlassOn()) this.feedbackGlass ??= new LiveGlass([this.feedback]);
+    this.feedbackTimer = setTimeout(() => {
+      this.feedback.hidden = true;
+      this.feedbackGlass?.dispose();
+      this.feedbackGlass = undefined;
+    }, 2500);
   }
 
   // `shrink` is false when the menu hands over to a panel that grows out of it, so it vanishes in place.

@@ -27,6 +27,7 @@
 .ll-fullscreen-transport button,
 .ll-track-actions > button,
 .ll-track-menu,
+.ll-track-feedback,
 .ll-update-notice,
 .ll-settings {
   --ll-glass-filter: saturate(140%) blur(calc(20px * var(--ll-fullscreen-scale, 1))) brightness(1.05) var(--ll-lens, );
@@ -46,6 +47,7 @@
 :where(.ll-liquid-glass) .ll-fullscreen-transport button,
 :where(.ll-liquid-glass) .ll-track-actions > button,
 :where(.ll-liquid-glass) .ll-track-menu,
+:where(.ll-liquid-glass) .ll-track-feedback,
 :where(.ll-liquid-glass) .ll-update-notice,
 :where(.ll-liquid-glass) .ll-settings {
   /* Menus and sheets keep their size in full screen, so they reset this to 1 (live-glass.ts reads it too). */
@@ -286,7 +288,8 @@
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%), var(--ll-glass-shadow), 0 16px 36px rgb(0 0 0 / 28%);
   animation: ll-track-menu-open 180ms cubic-bezier(0.2, 0, 0, 1);
 }
-:where(.ll-liquid-glass) .ll-track-menu {
+:where(.ll-liquid-glass) .ll-track-menu,
+.ll-liquid-glass .ll-track-feedback {
   --ll-glass-scale: 1;
   --ll-glass-material: thick;
   --ll-glass-body: 34px;
@@ -980,7 +983,7 @@
 }
 .ll-track-feedback {
   z-index: 5;
-  position: fixed;
+  position: absolute;
   bottom: max(calc(28px * var(--ll-fullscreen-scale, 1)), env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
@@ -989,7 +992,7 @@
   justify-content: center;
   gap: calc(8px * var(--ll-fullscreen-scale, 1));
   width: max-content;
-  max-width: calc(100vw - 32px);
+  max-width: calc(100% - 32px);
   min-height: calc(40px * var(--ll-fullscreen-scale, 1));
   box-sizing: border-box;
   padding: calc(10px * var(--ll-fullscreen-scale, 1)) calc(18px * var(--ll-fullscreen-scale, 1)) calc(10px * var(--ll-fullscreen-scale, 1)) calc(14px * var(--ll-fullscreen-scale, 1));
@@ -1007,6 +1010,13 @@
   letter-spacing: -0.01em;
   pointer-events: none;
   animation: ll-track-feedback-in 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+.ll-liquid-glass .ll-track-feedback {
+  --ll-glass-scale: var(--ll-fullscreen-scale, 1);
+  --ll-glass-body: calc(12 * var(--ll-u));
+  border-color: transparent;
+  backdrop-filter: var(--ll-glass-filter);
+  -webkit-backdrop-filter: var(--ll-glass-filter);
 }
 .ll-track-feedback .ll-feedback-icon {
   display: inline-flex;

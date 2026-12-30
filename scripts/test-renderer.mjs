@@ -273,7 +273,7 @@ try {
   for (let tries = 0; tries < 100 && !await evaluate('!!window.fixture'); tries++) await wait(100);
   assert.ok(await evaluate('!!window.fixture'), 'fixture loaded');
   // Opens and closes the main view's menu with a track playing, and reports where it went.
-  const mainMenuState = () => evaluate(`(async () => {
+  const mainMenuState = (copy = false) => evaluate(`(async () => {
     const saved = Spicetify.Player.data;
     Spicetify.Player.data = { ...saved, item: { ...saved?.item, uri: 'spotify:track:1234567890123456789012' } };
     const button = document.querySelector('.ll-main-actions > button[aria-haspopup="menu"]');
@@ -289,11 +289,30 @@ try {
     const result = { inPanel, open: !menu.hidden, below: m.top >= b.bottom, above: m.bottom <= b.top,
       onTop: menu.contains(top), byTitle: Math.abs(b.right - document.querySelector('.ll-track-cover').getBoundingClientRect().right) < 1,
       inside: m.left >= view.left && m.right <= view.right && m.top >= view.top && m.bottom <= view.bottom, focusClean };
-    button.click();
+    if (${copy}) {
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      try {
+        Object.defineProperty(navigator, 'clipboard', { configurable: true,
+          value: { writeText: async text => { result.link = text; } } });
+        [...menu.querySelectorAll('button')].find(b => b.textContent === 'Copy Song Link').click();
+        await Promise.resolve();
+        const feedback = document.querySelector('.ll-track-feedback');
+        const rect = feedback.getBoundingClientRect();
+        result.message = feedback.textContent;
+        result.insideView = rect.height > 0 && rect.bottom <= view.bottom && rect.top >= view.top &&
+          Math.abs(rect.left + rect.width / 2 - (view.left + view.width / 2)) <= 1;
+      } finally {
+        if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+        else delete navigator.clipboard;
+      }
+    } else button.click();
     Spicetify.Player.data = saved;
     return result;
   })()`);
-  const firstMenu = await mainMenuState();
+  const firstMenu = await mainMenuState(true);
+  assert.equal(firstMenu.link, 'https://open.spotify.com/track/1234567890123456789012', 'main view copies the song URL');
+  assert.equal(firstMenu.message, 'Song link copied', 'main view confirms the copy');
+  assert.ok(firstMenu.insideView, 'copy confirmation stays centered inside the main view above the playback bar');
   await evaluate(`document.activeElement?.blur(); document.getElementById('liquid-lyrics-overlay').dispatchEvent(new PointerEvent('pointermove', { bubbles: true }))`);
   assert.equal(await evaluate(`document.getElementById('liquid-lyrics-overlay').classList.contains('ll-pointer-active')`), true,
     'moving the pointer over the lyrics shows the main-view menu button');
@@ -302,6 +321,15 @@ try {
     'the main-view menu button hides again once the pointer rests');
   assert.ok(!firstMenu.inPanel && firstMenu.open && firstMenu.below && firstMenu.inside && firstMenu.onTop && firstMenu.focusClean,
     `main-view menu drops down from the corner without black focus ring before the button ever moves: ${JSON.stringify(firstMenu)}`);
+  const feedbackFilter = `getComputedStyle(document.querySelector('.ll-track-feedback')).backdropFilter`;
+  await evaluate('fixture.setLiquidGlassOn(true)');
+  await mainMenuState(true);
+  await until(`${feedbackFilter}.includes('web-glass-lens-')`);
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-track-feedback')).getPropertyValue('--ll-glass-material').trim()`),
+    'thick', 'copy feedback uses the track menu glass material');
+  await until(`document.querySelector('.ll-track-feedback').hidden`);
+  assert.equal(await evaluate(`document.querySelector('.ll-track-feedback').style.getPropertyValue('--ll-lens')`), '', 'expired feedback releases its lens');
+  await evaluate(`fixture.setLiquidGlassOn(false); localStorage.removeItem('liquid-lyrics:liquid-glass')`);
   const reports = [];
   for (const width of [400, 700, 1100, 1700]) {
     await command('Emulation.setDeviceMetricsOverride', { width: width + 48, height: 964, deviceScaleFactor: 1, mobile: false });
@@ -1454,6 +1482,7 @@ try {
     document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();
     [...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent==='Copy Song Link').click();`);
   assert.deepEqual(await evaluate('copiedLinks'),['https://open.spotify.com/track/1234567890123456789012'],'copy writes the selected song link');
+  assert.ok(await evaluate(`${feedbackFilter}.includes('blur(') && !${feedbackFilter}.includes('web-glass-lens-')`), 'classic feedback stays independent of Web Glass');
   assert.equal(await evaluate(`(()=>{const e=document.querySelector('.ll-track-feedback');return !e.hidden && e.dataset.state==='success' && e.textContent==='Song link copied' && e.closest('.ll-fullscreen')!==null;})()`),true,'copy confirmation appears inside full screen immediately');
   const feedbackLayout = await evaluate(`(()=>{const e=document.querySelector('.ll-track-feedback');const i=e.querySelector('.ll-feedback-icon svg');const l=e.querySelector('.ll-feedback-label');const er=e.getBoundingClientRect();const ir=i.getBoundingClientRect();const lr=l.getBoundingClientRect();return {centerDelta:Math.abs((er.left+er.width/2)-innerWidth/2),iconW:ir.width,iconH:ir.height,yDelta:Math.abs((ir.top+ir.height/2)-(lr.top+lr.height/2)),radius:getComputedStyle(e).borderRadius,wraps:lr.height>parseFloat(getComputedStyle(l).lineHeight)*1.4};})()`);
   assert.ok(feedbackLayout.centerDelta<=1 && feedbackLayout.iconW>=14 && feedbackLayout.iconH>=14 && feedbackLayout.yDelta<=1.5 && !feedbackLayout.wraps,`copy feedback layout is aligned and single-line: ${JSON.stringify(feedbackLayout)}`);
@@ -1462,10 +1491,12 @@ try {
   await writeFile(resolve(out,'track-copy-feedback.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
   await wait(2400); await until(`document.querySelector('.ll-track-feedback').hidden`);
   assert.equal(await evaluate(`document.querySelector('.ll-track-feedback').hidden`),true,'copy confirmation expires inside full screen');
-  await evaluate(`navigator.clipboard.writeText=async()=>{throw new Error('Clipboard denied');};
+  await evaluate(`fixture.setLiquidGlassOn(true); navigator.clipboard.writeText=async()=>{throw new Error('Clipboard denied');};
     document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();
     [...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent==='Copy Song Link').click();`);
   assert.equal(await evaluate(`(()=>{const e=document.querySelector('.ll-track-feedback');return e.dataset.state==='error' && e.textContent==='Could not copy song link' && e.querySelector('.ll-feedback-icon svg')!==null;})()`),true,'clipboard failure receives immediate local feedback with error icon');
+  await until(`${feedbackFilter}.includes('web-glass-lens-')`);
+  await evaluate(`fixture.setLiquidGlassOn(false); localStorage.removeItem('liquid-lyrics:liquid-glass')`);
   assert.deepEqual(await evaluate('copyNotifications'),[],'copy feedback never queues a Spotify notification');
   await evaluate(`navigator.clipboard.writeText=()=>new Promise(resolve=>{window.finishCopy=resolve;});
     document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();
