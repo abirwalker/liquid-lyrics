@@ -2,7 +2,7 @@ import type { ImportTarget } from '../lyrics/import-targets';
 import { lyricsFiles } from '../storage/lyrics-files';
 import { importPastedLyrics, pickLyricsFiles } from './lyrics-file';
 import { previewFiles } from './lyrics-file-preview';
-import { LiveGlass } from './live-glass';
+import { sheetGlass } from './glass-controls';
 import { mountSheet } from './sheet-host';
 
 export interface LyricsFileSheetOptions {
@@ -113,7 +113,7 @@ export function showLyricsFileSheet(options: LyricsFileSheetOptions): () => void
 
   card.append(closeButton(), title, song, currentRow, drop, paste, status, actions);
   backdrop.append(card);
-  const glass = new LiveGlass([card]);
+  const glass = sheetGlass(card);
 
   let busy = false;
   let preview: Awaited<ReturnType<typeof previewFiles>> | undefined;

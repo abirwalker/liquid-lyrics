@@ -323,12 +323,24 @@ try {
     `main-view menu drops down from the corner without black focus ring before the button ever moves: ${JSON.stringify(firstMenu)}`);
   const feedbackFilter = `getComputedStyle(document.querySelector('.ll-track-feedback')).backdropFilter`;
   await evaluate('fixture.setLiquidGlassOn(true)');
+  await evaluate(`window.beforeGlassCopy = Spicetify.Player.data;
+    Spicetify.Player.data = { ...beforeGlassCopy, item: { uri: 'spotify:track:1234567890123456789012' } }`);
+  await until(`!document.querySelector('.ll-main-actions button').hidden`);
+  await evaluate(`document.querySelector('.ll-main-actions button').click()`);
+  await until(`['.ll-main-actions button', '.ll-main-menu'].every(selector =>
+    getComputedStyle(document.querySelector(selector)).backdropFilter.includes('web-glass-lens-'))`);
+  await evaluate(`document.querySelector('.ll-main-actions button').click()`);
+  await until(`document.querySelector('.ll-main-menu').hidden`);
   await mainMenuState(true);
   await until(`${feedbackFilter}.includes('web-glass-lens-')`);
   assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-track-feedback')).getPropertyValue('--ll-glass-material').trim()`),
     'thick', 'copy feedback uses the track menu glass material');
   await until(`document.querySelector('.ll-track-feedback').hidden`);
   assert.equal(await evaluate(`document.querySelector('.ll-track-feedback').style.getPropertyValue('--ll-lens')`), '', 'expired feedback releases its lens');
+  await evaluate(`fixture.view.notify('Added lyrics for 2 songs.')`);
+  await until(`${feedbackFilter}.includes('web-glass-lens-')`);
+  assert.equal(await evaluate(`document.querySelector('.ll-track-feedback').textContent`), 'Added lyrics for 2 songs.', 'import feedback shares the glass surface');
+  await evaluate(`Spicetify.Player.data = beforeGlassCopy; delete window.beforeGlassCopy`);
   await evaluate(`fixture.setLiquidGlassOn(false); localStorage.removeItem('liquid-lyrics:liquid-glass')`);
   const reports = [];
   for (const width of [400, 700, 1100, 1700]) {
@@ -2039,6 +2051,10 @@ try {
   assert.ok(await evaluate(`${liquidGlassSwitch}.getAttribute('aria-checked') === 'false' && ${sheetGlass}.includes('brightness(0.9)') && !document.querySelector('.ll-glass-switch') && !document.querySelector('.ll-glass-segmented')`),
     'Liquid Glass is off by default with classic grey glass and plain controls');
   await evaluate(`${liquidGlassSwitch}.click()`);
+  await until(`['.ll-settings-close', '.ll-settings-action:not(:disabled)'].every(selector =>
+    getComputedStyle(document.querySelector(selector)).backdropFilter.includes('web-glass-lens-'))`);
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-settings-body'), '::-webkit-scrollbar').width`),
+    '12px', 'glass scrollbar keeps a wider drag target around the thumb');
   assert.ok(await evaluate(`localStorage.getItem('liquid-lyrics:liquid-glass') === 'on' && document.documentElement.classList.contains('ll-liquid-glass') && ${sheetGlass}.includes('brightness(0.38)') && !!document.querySelector('.ll-glass-switch') && !!document.querySelector('.ll-glass-segmented')`),
     'turning Liquid Glass on enables clear glass menus, glass switches, and glass segmented controls live');
   // The switch's knob is the slider's lens: a press lifts it clear in place, and the change carries it across.
@@ -2072,6 +2088,7 @@ try {
   await evaluate('fixture.openSettings()');
   await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
   await evaluate(`${liquidGlassSwitch}.click()`);
+  assert.equal(await evaluate(`document.querySelector('.ll-settings-close').style.getPropertyValue('--ll-lens')`), '', 'classic mode releases action lenses');
   assert.ok(await evaluate(`localStorage.getItem('liquid-lyrics:liquid-glass') === 'off' && !document.documentElement.classList.contains('ll-liquid-glass') && ${sheetGlass}.includes('brightness(0.9)') && !document.querySelector('.ll-glass-switch') && !document.querySelector('.ll-glass-segmented')`),
     'turning Liquid Glass off restores classic grey glass and plain controls live');
   await evaluate('fixture.closeSettings()');

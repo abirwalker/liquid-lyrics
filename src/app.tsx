@@ -445,7 +445,7 @@ async function main() {
 
   function openLyricsFileSheet(target: ImportTarget | null, files: File[] = []) {
     if (!target) {
-      spicetify.showNotification('Play a song first, then add a lyrics file for it.', true);
+      lyricsView.notify('Play a song first, then add a lyrics file for it.', true);
       return;
     }
     let queue: unknown;
@@ -463,7 +463,7 @@ async function main() {
       saved: ids => {
         const { item, query } = controller.getState();
         if (query?.spotifyId && ids.includes(query.spotifyId)) void controller.refetch(item, false);
-        spicetify.showNotification(`Added lyrics for ${ids.length} ${ids.length === 1 ? 'song' : 'songs'}.`);
+        lyricsView.notify(`Added lyrics for ${ids.length} ${ids.length === 1 ? 'song' : 'songs'}.`);
       },
     });
   }

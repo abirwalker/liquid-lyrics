@@ -1,7 +1,7 @@
 import { isLiquidGlassOn } from '../storage/experiments';
 import { markUpdateSeen } from '../storage/seen-version';
 import { GlassMorph, type Origin } from './glass-morph';
-import { LiveGlass } from './live-glass';
+import { sheetGlass } from './glass-controls';
 import { mountSheet } from './sheet-host';
 
 const CHANGELOG_URL = 'https://github.com/abirwalker/liquid-lyrics/blob/master/Extension/CHANGELOG.md';
@@ -96,7 +96,7 @@ export function showUpdateNotice(version: string, changes: readonly string[],
   card.append(actions);
   backdrop.append(card);
 
-  const glass = new LiveGlass([card]);
+  const glass = sheetGlass(card);
   const morph = new GlassMorph(card);
   const onKey = (event: KeyboardEvent) => {
     if (event.key !== 'Escape') return;

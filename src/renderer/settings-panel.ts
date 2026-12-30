@@ -11,7 +11,7 @@ import { isLiquidGlassOn, onLiquidGlassChange, setLiquidGlassOn } from '../stora
 import { GlassMorph, originOf, type Origin } from './glass-morph';
 import { GlassSegmented } from './glass-segmented';
 import { GlassSwitch } from './glass-switch';
-import { LiveGlass } from './live-glass';
+import { sheetGlass } from './glass-controls';
 import { mountSheet } from './sheet-host';
 
 const CHANGELOG_URL = 'https://github.com/abirwalker/liquid-lyrics/blob/master/Extension/CHANGELOG.md';
@@ -448,7 +448,7 @@ export function openSettings(actions: SettingsActions, from?: Origin): void {
   cleanups.push(() => {
     for (const control of glassControls) control.dispose();
   });
-  const glass = new LiveGlass([sheet, ...glassThumbs]);
+  const glass = sheetGlass(sheet, glassThumbs);
   const morph = new GlassMorph(sheet);
 
   const onKey = (event: KeyboardEvent) => {

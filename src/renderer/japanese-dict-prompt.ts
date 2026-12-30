@@ -1,6 +1,6 @@
 import { formatMegabytes, LINDERA_WASM_BYTES, linderaStore, type JapaneseDictState } from '../lyrics/lindera-store';
 import { setJapaneseDictPromptDeclined } from '../storage/romanization-setting';
-import { LiveGlass } from './live-glass';
+import { sheetGlass } from './glass-controls';
 import { mountSheet } from './sheet-host';
 
 export interface JapaneseDictPromptActions {
@@ -74,7 +74,7 @@ export function showJapaneseDictPrompt(actions: JapaneseDictPromptActions): () =
   card.append(close, title, detail, progressWrap, buttons);
   backdrop.append(card);
 
-  const glass = new LiveGlass([card]);
+  const glass = sheetGlass(card);
   const approxMb = formatMegabytes(LINDERA_WASM_BYTES);
   let lastState: JapaneseDictState = linderaStore.getState();
 
