@@ -499,13 +499,23 @@ export class FullscreenControls {
         this.muteBtn.setAttribute('aria-pressed', String(muted));
       }
     }
-    this.shuffle.setAttribute('aria-pressed', String(player?.getShuffle?.() ?? false));
+    // Even identical attribute writes wake the glass renderer's button observer.
+    const shuffled = String(player?.getShuffle?.() ?? false);
+    if (this.shuffle.getAttribute('aria-pressed') !== shuffled) this.shuffle.setAttribute('aria-pressed', shuffled);
     const repeat = player?.getRepeat?.() ?? 0;
-    this.repeat.setAttribute('aria-pressed', String(repeat > 0));
-    this.repeat.setAttribute('aria-label', repeat === 2 ? 'Repeat one' : 'Repeat');
-    this.repeat.dataset.mode = repeat === 2 ? 'one' : 'all';
-    this.seek.max = String(Number.isFinite(duration) ? Math.max(0, duration) : 0);
-    this.seek.disabled = !Number.isFinite(duration) || duration <= 0;
+    const repeating = String(repeat > 0);
+    if (this.repeat.getAttribute('aria-pressed') !== repeating) this.repeat.setAttribute('aria-pressed', repeating);
+    const mode = repeat === 2 ? 'one' : 'all';
+    if (this.repeat.dataset.mode !== mode) {
+      this.repeat.dataset.mode = mode;
+      this.repeat.setAttribute('aria-label', repeat === 2 ? 'Repeat one' : 'Repeat');
+    }
+    const max = Number.isFinite(duration) ? Math.max(0, duration) : 0;
+    const maxText = String(max);
+    if (this.seek.max !== maxText) {
+      this.seek.max = maxText;
+      this.seek.disabled = max === 0;
+    }
     if (this.pendingSeek !== null && (Math.abs(progress - this.pendingSeek) <= 750 ||
         performance.now() - this.pendingSeekAt > 500)) {
       this.pendingSeek = null;
@@ -513,15 +523,22 @@ export class FullscreenControls {
       // new drag starts inside the catch-up window.
       if (!this.seekHeld) this.dragging = false;
     }
-    if (this.pendingSeek === null && !this.dragging) {
+    const followPlayer = this.pendingSeek === null && !this.dragging;
+    if (followPlayer) {
       this.seek.value = String(Number.isFinite(progress) ? Math.max(0, progress) : 0);
-      this.elapsed.textContent = time(Number(this.seek.value));
     }
-    this.remaining.textContent = `−${time(Math.max(0, Number(this.seek.max) - Number(this.seek.value)))}`;
-    const played = Number(this.seek.max) > 0 ? Number(this.seek.value) / Number(this.seek.max) : 0;
+    const position = Number(this.seek.value);
+    if (followPlayer) {
+      const elapsed = time(position);
+      if (this.elapsed.textContent !== elapsed) this.elapsed.textContent = elapsed;
+    }
+    const remaining = `−${time(Math.max(0, max - position))}`;
+    if (this.remaining.textContent !== remaining) this.remaining.textContent = remaining;
+    const played = max > 0 ? position / max : 0;
     this.seek.style.setProperty('--ll-progress', `${played * 100}%`);
     this.seekThumb.setValue(played);
-    this.seek.setAttribute('aria-valuetext', `${this.elapsed.textContent} of ${time(Number(this.seek.max))}`);
+    const valueText = `${this.elapsed.textContent} of ${time(max)}`;
+    if (this.seek.getAttribute('aria-valuetext') !== valueText) this.seek.setAttribute('aria-valuetext', valueText);
     const playing = player?.isPlaying() ?? false;
     if (playing !== this.playing) {
       this.playing = playing;

@@ -1496,6 +1496,20 @@ try {
   await evaluate(`window.fixtureRepeat=2; Spicetify.Player.getRepeat=()=>fixtureRepeat;`);
   await until(`document.querySelector('.ll-fullscreen-repeat').getAttribute('aria-label') === 'Repeat one'`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-repeat').getAttribute('aria-label')`),'Repeat one','repeat-one label follows Spotify');
+  assert.deepEqual(await evaluate(`(() => {
+    const controls = fixture.view.fullscreenControls;
+    const observer = new MutationObserver(() => {});
+    observer.observe(controls.element, {
+      subtree: true, childList: true,
+      attributeFilter: ['aria-pressed', 'aria-label', 'aria-valuetext', 'hidden', 'data-mode', 'max', 'disabled'],
+    });
+    controls.update();
+    const changes = observer.takeRecords().map(record => record.attributeName ?? record.target.className);
+    observer.disconnect();
+    return changes;
+  })()`), [], 'unchanged playback leaves glass buttons and timeline labels alone');
+  await evaluate('window.fixtureRepeat=1');
+  await until(`document.querySelector('.ll-fullscreen-repeat[aria-pressed="true"][data-mode="all"][aria-label="Repeat"]') !== null`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen-volume input').style.getPropertyValue('--ll-volume')`),'25%','volume fill follows Spotify');
   const checkVolumeGrabs = async (mode, glassOn) => {
     const geom = await evaluate(`(() => {

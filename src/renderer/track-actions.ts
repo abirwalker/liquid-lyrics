@@ -189,11 +189,14 @@ export class TrackActions {
       this.uri = uri;
     }
     const track = typeof uri === 'string' && /^spotify:track:[A-Za-z0-9]{22}$/.test(uri);
-    this.like.hidden = !track || !player?.getHeart || !player.toggleHeart;
-    this.more.hidden = !track;
+    const hideLike = !track || !player?.getHeart || !player.toggleHeart;
+    if (this.like.hidden !== hideLike) this.like.hidden = hideLike;
+    if (this.more.hidden !== !track) this.more.hidden = !track;
     const liked = this.resolveLiked(uri, player?.getHeart?.() ?? false);
-    this.like.setAttribute('aria-pressed', String(liked));
-    this.like.setAttribute('aria-label', liked ? 'Remove from Liked Songs' : 'Save to Liked Songs');
+    if (this.like.getAttribute('aria-pressed') !== String(liked)) {
+      this.like.setAttribute('aria-pressed', String(liked));
+      this.like.setAttribute('aria-label', liked ? 'Remove from Liked Songs' : 'Save to Liked Songs');
+    }
   }
 
   dispose() {
