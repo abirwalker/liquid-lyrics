@@ -346,6 +346,15 @@ try {
   await evaluate(`fixture.view.notify('Added lyrics for 2 songs.')`);
   await until(`${feedbackFilter}.includes('web-glass-lens-')`);
   assert.equal(await evaluate(`document.querySelector('.ll-track-feedback').textContent`), 'Added lyrics for 2 songs.', 'import feedback shares the glass surface');
+  await command('Emulation.setDeviceMetricsOverride', { width: 448, height: 964, deviceScaleFactor: 1, mobile: false });
+  assert.ok(await evaluate(`(() => {
+    fixture.view.notify('Play a song first, then add a lyrics file for it.', true);
+    const label = document.querySelector('.ll-feedback-label');
+    const toast = label.parentElement;
+    return label.clientHeight > parseFloat(getComputedStyle(label).lineHeight) * 1.5 &&
+      label.scrollWidth <= label.clientWidth && toast.scrollWidth <= toast.clientWidth &&
+      toast.offsetWidth <= document.getElementById('liquid-lyrics-overlay').clientWidth - 32;
+  })()`), 'a 400px lyrics view shows the entire import instruction across multiple lines');
   await evaluate(`Spicetify.Player.data = beforeGlassCopy; delete window.beforeGlassCopy`);
   await evaluate(`fixture.setLiquidGlassOn(false); localStorage.removeItem('liquid-lyrics:liquid-glass')`);
   const reports = [];

@@ -1171,9 +1171,10 @@
   fill: currentColor;
 }
 .ll-track-feedback .ll-feedback-label {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 @media (prefers-reduced-motion: reduce) {
   .ll-track-feedback,
