@@ -120,16 +120,37 @@ export async function runLyricsFileChecks() {
   const submit = document.createElement('button');
   const batch = await previewFiles([new File(['First fixture'], 'Another song.txt'),
     new File(['Second fixture'], 'unmatched.txt')], choices, submit, store);
-  const [first, second] = batch.list.querySelectorAll('select');
-  check(first.value === 'second' && !second.value && submit.disabled, 'Unmatched files require an explicit decision');
-  second.value = first.value;
-  second.dispatchEvent(new Event('change'));
+  document.body.append(batch.list);
+  const [first, second] = batch.list.querySelectorAll<HTMLInputElement>('[role="combobox"]');
+  check(first.parentElement?.querySelector('.ll-song-cover:empty') && !second.parentElement?.querySelector('.ll-song-cover'),
+    'Only matched songs show a cover placeholder when artwork is missing');
+  check(first.value.startsWith('Another song') && !second.value && submit.disabled, 'Unmatched files require an explicit decision');
+  const search = (text: string) => {
+    second.click();
+    second.value = text;
+    second.dispatchEvent(new Event('input'));
+  };
+  const key = (key: string) => second.dispatchEvent(new KeyboardEvent('keydown', { key }));
+  search('coast another');
+  key('Enter');
   check(submit.disabled && (await batch.save()).failed && store.count() === 0, 'Duplicate assignments cannot overwrite one another');
-  second.value = locked.spotifyId;
-  second.dispatchEvent(new Event('change'));
+  search('unknown song');
+  key('Enter');
+  check(!batch.list.querySelector('[role="option"]:not([hidden])') && submit.disabled, 'Empty results cannot change the assignment');
+  key('Escape');
+  check(second.value === first.value, 'Escape restores the previous song');
+  second.click();
+  batch.list.querySelector<HTMLElement>('[role="option"]')!.click();
+  check(!submit.disabled && submit.textContent === 'Import 1 file', 'Skipping a duplicate permits importing the other file');
+  search('northern');
+  key('ArrowDown');
+  check(batch.list.querySelector('.ll-active')?.textContent?.includes('4:00'), 'Arrow keys distinguish versions by duration');
+  key('ArrowUp');
+  key('Enter');
   check(!submit.disabled && store.count() === 0, 'Preview does not write before confirmation');
   check((await batch.save()).ids.length === 2 && (await store.get('first'))?.name === 'unmatched.txt',
     'Import stores each file against the chosen track');
+  batch.list.remove();
   const replace = await previewFiles([new File(['New fixture'], 'new.txt')], choices, submit, store);
   check(submit.disabled && (await replace.save()).failed, 'Replacement requires consent');
   const consent = replace.list.querySelector('input')!;
