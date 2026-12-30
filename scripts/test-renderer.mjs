@@ -2061,9 +2061,10 @@ try {
   assert.ok(settingsSettled.offsetTop === settingsForming.offsetTop && settingsSettled.centerGap < 2 && !settingsSettled.hasSurface,
     `settings stay centered with zero vertical shift after opening: ${JSON.stringify({ settingsForming, settingsSettled })}`);
   assert.equal(await evaluate("document.fullscreenElement.contains(document.querySelector('.ll-settings-backdrop'))"),true,'settings open on top of full screen');
+  await evaluate(`document.dispatchEvent(new Event('fullscreenchange'))`);
   assert.ok(await evaluate(`document.activeElement.id === 'll-settings-title' &&
     getComputedStyle(document.querySelector('.ll-settings-close')).outlineStyle === 'none'`),
-    'opening settings leaves the close button without a focus ring after the glass settles');
+    'late fullscreenchange preserves settings title focus without adding a ring to Close');
   await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
   await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
   assert.ok(await evaluate(`document.activeElement.matches('.ll-settings-close:focus-visible') &&
