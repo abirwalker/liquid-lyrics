@@ -490,6 +490,9 @@ export interface LyricsViewCallbacks {
 export class LyricsView {
   private overlay: HTMLElement;
   private fullscreen = false;
+  private browserFullscreen = false;
+  private fullscreenAttempt = 0;
+  private pendingFullscreenExit: Promise<void> | null = null;
   private returnToMain = false;
   private fullscreenControls: FullscreenControls | null = null;
   private mainActions = new TrackActions({ like: false });
@@ -1036,6 +1039,8 @@ export class LyricsView {
     // Full screen has its own menu and status line; one of each keeps screen readers from hearing two.
     for (const part of this.mainActionParts()) part.remove();
     this.fullscreen = true;
+    this.browserFullscreen = false;
+    const attempt = ++this.fullscreenAttempt;
     this.rootOverflow = document.documentElement.style.overflow;
     this.bodyOverflow = document.body.style.overflow;
     document.documentElement.style.overflow = 'hidden';
@@ -1060,24 +1065,51 @@ export class LyricsView {
     this.fullscreenControls.exitButton.focus();
     this.player.calcLayout(LayoutReason.Resize);
     // A blocked browser API still leaves a usable full-window lyrics view.
-    if (this.overlay.requestFullscreen) void this.overlay.requestFullscreen().then(() => {
-      if (!this.fullscreen && document.fullscreenElement === this.overlay) void document.exitFullscreen();
-    }).catch(error => logger.info('[Liquid Lyrics] Using full-window mode:', error));
+    const requestBrowserFullscreen = () => {
+      if (!this.fullscreen || this.fullscreenAttempt !== attempt || !this.overlay.requestFullscreen) return;
+      void this.overlay.requestFullscreen().then(() => {
+        if (!this.fullscreen) {
+          this.exitBrowserFullscreen();
+          return;
+        }
+        if (this.fullscreenAttempt === attempt && document.fullscreenElement === this.overlay) {
+          this.browserFullscreen = true;
+        }
+      }).catch(error => logger.info('[Liquid Lyrics] Using full-window mode:', error));
+    };
+    if (this.pendingFullscreenExit) void this.pendingFullscreenExit.then(requestBrowserFullscreen);
+    else requestBrowserFullscreen();
+  }
+
+  private exitBrowserFullscreen() {
+    if (document.fullscreenElement !== this.overlay) return;
+    const exiting = document.exitFullscreen().catch(error =>
+      logger.warn('[Liquid Lyrics] Full-screen exit failed:', error),
+    ).finally(() => {
+      if (this.pendingFullscreenExit === exiting) this.pendingFullscreenExit = null;
+    });
+    this.pendingFullscreenExit = exiting;
   }
 
   private onFullscreenChange = () => {
-    if (!this.fullscreen || document.fullscreenElement === this.overlay) return;
-    this.exitFullscreen();
+    if (!this.fullscreen) return;
+    if (document.fullscreenElement === this.overlay) {
+      this.browserFullscreen = true;
+      return;
+    }
+    // Ignore stale fullscreenchange events queued by a prior exitFullscreen() before this attempt enters.
+    if (this.browserFullscreen) this.exitFullscreen();
   };
 
   public exitFullscreen(returnToMain = this.returnToMain) {
     if (!this.fullscreen) return false;
     this.fullscreen = false;
+    this.browserFullscreen = false;
+    this.fullscreenAttempt++;
     document.documentElement.style.overflow = this.rootOverflow;
     document.body.style.overflow = this.bodyOverflow;
     document.removeEventListener('fullscreenchange', this.onFullscreenChange);
-    if (document.fullscreenElement === this.overlay) void document.exitFullscreen().catch(error =>
-      logger.warn('[Liquid Lyrics] Full-screen exit failed:', error));
+    this.exitBrowserFullscreen();
     this.fullscreenControls?.dispose();
     this.fullscreenControls?.element.remove();
     this.fullscreenControls?.exitButton.remove();
