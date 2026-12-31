@@ -2,9 +2,9 @@ import { isLiquidGlassOn } from '../storage/experiments';
 import { GlassMorph, originOf, type Origin } from './glass-morph';
 import { GlassPress } from './glass-press';
 import { bindGlassControls } from './glass-controls';
+import { animateHeart, heartIcon } from './heart-motion';
 import { SETTINGS_ICON } from './settings-panel';
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
 const HEART_OUTLINE = '<path d="M13.764 2.727a4.057 4.057 0 00-5.488-.253.558.558 0 01-.31.112.531.531 0 01-.311-.112 4.054 4.054 0 00-5.487.253A4.05 4.05 0 00.974 5.61c0 1.089.424 2.113 1.168 2.855l4.462 5.223a1.791 1.791 0 002.726 0l4.435-5.195A4.052 4.052 0 0014.96 5.61a4.057 4.057 0 00-1.196-2.883zm-.722 5.098L8.58 13.048c-.307.36-.921.36-1.228 0L2.864 7.797a3.072 3.072 0 01-.905-2.187c0-.826.321-1.603.905-2.187a3.091 3.091 0 012.191-.913 3.05 3.05 0 011.957.709c.041.036.408.351.954.351.531 0 .906-.31.94-.34a3.075 3.075 0 014.161.192 3.1 3.1 0 01-.025 4.403z"/>';
 const HEART_FILLED = '<path d="M13.797 2.727a4.057 4.057 0 00-5.488-.253.558.558 0 01-.31.112.531.531 0 01-.311-.112 4.054 4.054 0 00-5.487.253c-.77.77-1.194 1.794-1.194 2.883s.424 2.113 1.168 2.855l4.462 5.223a1.791 1.791 0 002.726 0l4.435-5.195a4.052 4.052 0 001.195-2.883 4.057 4.057 0 00-1.196-2.883z"/>';
 const ICON_OPEN_TRACK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" d="M15 7V1H9v1h4.29L7.11 8.18l.71.71L14 2.71V7h1zM1 15h12V9h-1v5H2V4h5V3H1v12z" clip-rule="evenodd"/></svg>';
@@ -36,7 +36,6 @@ export class TrackActions {
   private feedbackTimer: ReturnType<typeof setTimeout> | undefined;
   private feedbackExit?: Animation;
   private releaseFeedbackGlass?: () => void;
-  private fxTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingHeart: { uri: string | undefined; liked: boolean; until: number } | undefined;
   private copyRequest = 0;
   private events = new AbortController();
@@ -56,62 +55,9 @@ export class TrackActions {
     this.like.type = this.more.type = 'button';
     this.like.className = 'll-track-like';
     const icons = globalThis.Spicetify?.SVGIcons;
-    // Use our matched outline/filled heart pair instead of Spicetify.SVGIcons, whose heart and
-    // heart-active paths have different bounds/offsets in viewBox="0 0 16 16" and jump on click.
-    const heartFilled = HEART_FILLED;
-    const spawnParticles = (layer: HTMLElement, count: number, spreadMin: number, spreadMax: number, dropPx: number) => {
-      for (let i = 0; i < count; i++) {
-        const dot = document.createElement('span');
-        dot.className = 'll-heart-particle';
-        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.35;
-        const dist = spreadMin + Math.random() * (spreadMax - spreadMin);
-        dot.style.setProperty('--tx', `${(Math.cos(angle) * dist).toFixed(1)}px`);
-        dot.style.setProperty('--ty', `${(Math.sin(angle) * dist).toFixed(1)}px`);
-        dot.style.setProperty('--drop', `${dropPx}px`);
-        dot.style.setProperty('--p-size', `${(2 + Math.random() * 1.1).toFixed(1)}px`);
-        dot.style.setProperty('--p-dur', `${340 + Math.round(Math.random() * 90)}ms`);
-        layer.append(dot);
-      }
-    };
-    const playHeartFx = (isLiking: boolean) => {
-      clearTimeout(this.fxTimer);
-      this.like.querySelectorAll('.ll-heart-fx').forEach(node => node.remove());
-      this.like.classList.remove('ll-heart-popping', 'll-heart-breaking');
-      if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      const fx = document.createElement('span');
-      fx.className = 'll-heart-fx';
-      fx.setAttribute('aria-hidden', 'true');
-      if (isLiking) {
-        spawnParticles(fx, 7, 13, 18, 0);
-      } else {
-        for (const side of ['left', 'right'] as const) {
-          const half = document.createElementNS(SVG_NS, 'svg');
-          half.setAttribute('viewBox', '0 0 16 16');
-          half.setAttribute('aria-hidden', 'true');
-          half.setAttribute('class', `ll-heart-split ll-heart-split-${side}`);
-          half.innerHTML = heartFilled;
-          fx.append(half);
-        }
-        spawnParticles(fx, 6, 11, 16, 4);
-      }
-      this.like.append(fx);
-      requestAnimationFrame(() => {
-        if (!this.events.signal.aborted && this.like.isConnected) {
-          this.like.classList.add(isLiking ? 'll-heart-popping' : 'll-heart-breaking');
-        }
-      });
-      this.fxTimer = setTimeout(() => {
-        fx.remove();
-        this.like.classList.remove('ll-heart-popping', 'll-heart-breaking');
-      }, 460);
-    };
-    this.like.innerHTML = `<svg class="ll-heart-main" viewBox="0 0 16 16" aria-hidden="true"><g class="ll-heart-outline">${HEART_OUTLINE}</g><g class="ll-heart-fill">${heartFilled}</g></svg>`;
-    this.like.addEventListener('animationend', event => {
-      if (event.animationName === 'll-heart-pop') this.like.classList.remove('ll-heart-popping');
-      if (event.animationName === 'll-heart-unheart-settle') this.like.classList.remove('ll-heart-breaking');
-    });
+    this.like.innerHTML = heartIcon;
     this.like.addEventListener('click', () => {
-      playHeartFx(this.toggleHeart());
+      animateHeart(this.like, this.toggleHeart());
     });
     this.more.setAttribute('aria-label', 'More track actions');
     this.more.setAttribute('aria-haspopup', 'menu');
@@ -207,7 +153,6 @@ export class TrackActions {
     this.press.dispose();
     this.morph.dispose();
     this.clearFeedback();
-    clearTimeout(this.fxTimer);
     this.pendingHeart = undefined;
     this.feedback.remove();
     this.menu.remove();
