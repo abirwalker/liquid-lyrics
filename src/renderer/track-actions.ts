@@ -1,6 +1,7 @@
 import { isLiquidGlassOn } from '../storage/experiments';
 import { GlassMorph, originOf, type Origin } from './glass-morph';
 import { GlassPress } from './glass-press';
+import { bindGlassControls } from './glass-controls';
 import { animateHeart, heartIcon } from './heart-motion';
 import { SETTINGS_ICON } from './settings-panel';
 
@@ -33,6 +34,8 @@ export class TrackActions {
   readonly menu = document.createElement('div');
   readonly feedback = document.createElement('div');
   private feedbackTimer: ReturnType<typeof setTimeout> | undefined;
+  private feedbackExit?: Animation;
+  private releaseFeedbackGlass?: () => void;
   private pendingHeart: { uri: string | undefined; liked: boolean; until: number } | undefined;
   private copyRequest = 0;
   private events = new AbortController();
@@ -149,14 +152,27 @@ export class TrackActions {
     this.events.abort();
     this.press.dispose();
     this.morph.dispose();
-    clearTimeout(this.feedbackTimer);
+    this.clearFeedback();
     this.pendingHeart = undefined;
     this.feedback.remove();
     this.menu.remove();
     this.element.remove();
   }
 
-  private showFeedback(message: string, request: number, ok = true) {
+  clearFeedback() {
+    ++this.copyRequest;
+    this.hideFeedback();
+  }
+
+  private hideFeedback() {
+    this.feedbackExit?.cancel();
+    clearTimeout(this.feedbackTimer);
+    this.feedback.hidden = true;
+    this.releaseFeedbackGlass?.();
+    this.releaseFeedbackGlass = undefined;
+  }
+
+  showFeedback(message: string, ok = true, request = ++this.copyRequest) {
     if (this.events.signal.aborted || request !== this.copyRequest) return;
     clearTimeout(this.feedbackTimer);
     this.feedback.dataset.state = ok ? 'success' : 'error';
@@ -169,7 +185,13 @@ export class TrackActions {
     label.textContent = message;
     this.feedback.replaceChildren(icon, label);
     this.feedback.hidden = false;
-    this.feedbackTimer = setTimeout(() => { this.feedback.hidden = true; }, 2500);
+    this.releaseFeedbackGlass ??= bindGlassControls([this.feedback]);
+    this.feedbackExit?.cancel();
+    if (isLiquidGlassOn() && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      this.feedbackExit = this.feedback.animate([{ opacity: 1 }, { opacity: 0 }],
+        { delay: 2320, duration: 180, easing: 'ease-in', fill: 'forwards' });
+    }
+    this.feedbackTimer = setTimeout(() => this.hideFeedback(), 2500);
   }
 
   // `shrink` is false when the menu hands over to a panel that grows out of it, so it vanishes in place.
@@ -250,8 +272,8 @@ export class TrackActions {
     if (navigator.clipboard?.writeText) action('Copy Song Link', spotifyIcon('copy', ICON_LINK), () => {
       const request = ++this.copyRequest;
       void navigator.clipboard.writeText(`https://open.spotify.com/track/${uri.split(':')[2]}`)
-        .then(() => this.showFeedback('Song link copied', request, true))
-        .catch(() => this.showFeedback('Could not copy song link', request, false));
+        .then(() => this.showFeedback('Song link copied', true, request))
+        .catch(() => this.showFeedback('Could not copy song link', false, request));
     }, true);
     const instrumental = this.instrumentalToggle;
     if (instrumental) action(instrumental.marked ? 'Unmark instrumental' : 'Mark as instrumental',

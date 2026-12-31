@@ -6,6 +6,8 @@ import { convertToAmllLines, type DisplayLyricLine } from './adapter';
 import { isAutoRomanizeOn, romanizationDisplay, type RomanizationDisplay } from '../storage/romanization-setting';
 import { getSongwriters, isRecord } from '../types/types';
 import { TrackPanel } from './track-panel';
+import { bindGlassControls } from './glass-controls';
+import { isLiquidGlassOn } from '../storage/experiments';
 import { FullscreenControls } from './fullscreen-controls';
 import type { Origin } from './glass-morph';
 import { TrackActions, type InstrumentalToggle, type LyricsFileMenu } from './track-actions';
@@ -496,6 +498,7 @@ export class LyricsView {
   private returnToMain = false;
   private fullscreenControls: FullscreenControls | null = null;
   private mainActions = new TrackActions({ like: false });
+  private releaseMainGlass?: () => void;
   private trackPanelShown = false;
   private instrumentalToggle: InstrumentalToggle | null = null;
   private lyricsFileMenu: LyricsFileMenu | null = null;
@@ -992,6 +995,12 @@ export class LyricsView {
     this.overlay.classList.remove('ll-pointer-active');
   };
 
+  notify(message: string, error = false) {
+    const actions = this.fullscreenControls?.trackActions ?? this.mainActions;
+    if (isLiquidGlassOn() && actions.feedback.isConnected) actions.showFeedback(message, !error);
+    else globalThis.Spicetify?.showNotification(message, error);
+  }
+
   private mainActionParts(): HTMLElement[] {
     return [this.mainActions.element, this.mainActions.menu, this.mainActions.feedback];
   }
@@ -1037,6 +1046,7 @@ export class LyricsView {
     this.mainActions.close(false);
     this.hideMainActions();
     // Full screen has its own menu and status line; one of each keeps screen readers from hearing two.
+    this.mainActions.clearFeedback();
     for (const part of this.mainActionParts()) part.remove();
     this.fullscreen = true;
     this.browserFullscreen = false;
@@ -1157,6 +1167,7 @@ export class LyricsView {
     this.savedScrollTop = pageRoot.scrollTop;
     this.hideHostContent();
     pageRoot.prepend(this.overlay);
+    this.releaseMainGlass = bindGlassControls([this.mainActions.menu]);
     this.trackPanel.mount();
     this.hostObserver.observe(pageRoot, { childList: true });
     pageRoot.scrollTop = 0;
@@ -1234,6 +1245,9 @@ export class LyricsView {
 
     this.stopLoop();
     this.mainActions.close(false);
+    this.releaseMainGlass?.();
+    this.mainActions.clearFeedback();
+    this.releaseMainGlass = undefined;
     this.hideMainActions();
     this.player.pause();
     this.background?.pause();

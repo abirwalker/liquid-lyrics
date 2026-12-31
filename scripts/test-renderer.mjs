@@ -273,7 +273,7 @@ try {
   for (let tries = 0; tries < 100 && !await evaluate('!!window.fixture'); tries++) await wait(100);
   assert.ok(await evaluate('!!window.fixture'), 'fixture loaded');
   // Opens and closes the main view's menu with a track playing, and reports where it went.
-  const mainMenuState = () => evaluate(`(async () => {
+  const mainMenuState = (copy = false) => evaluate(`(async () => {
     const saved = Spicetify.Player.data;
     Spicetify.Player.data = { ...saved, item: { ...saved?.item, uri: 'spotify:track:1234567890123456789012' } };
     const button = document.querySelector('.ll-main-actions > button[aria-haspopup="menu"]');
@@ -289,11 +289,30 @@ try {
     const result = { inPanel, open: !menu.hidden, below: m.top >= b.bottom, above: m.bottom <= b.top,
       onTop: menu.contains(top), byTitle: Math.abs(b.right - document.querySelector('.ll-track-cover').getBoundingClientRect().right) < 1,
       inside: m.left >= view.left && m.right <= view.right && m.top >= view.top && m.bottom <= view.bottom, focusClean };
-    button.click();
+    if (${copy}) {
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      try {
+        Object.defineProperty(navigator, 'clipboard', { configurable: true,
+          value: { writeText: async text => { result.link = text; } } });
+        [...menu.querySelectorAll('button')].find(b => b.textContent === 'Copy Song Link').click();
+        await Promise.resolve();
+        const feedback = document.querySelector('.ll-track-feedback');
+        const rect = feedback.getBoundingClientRect();
+        result.message = feedback.textContent;
+        result.insideView = rect.height > 0 && rect.bottom <= view.bottom && rect.top >= view.top &&
+          Math.abs(rect.left + rect.width / 2 - (view.left + view.width / 2)) <= 1;
+      } finally {
+        if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+        else delete navigator.clipboard;
+      }
+    } else button.click();
     Spicetify.Player.data = saved;
     return result;
   })()`);
-  const firstMenu = await mainMenuState();
+  const firstMenu = await mainMenuState(true);
+  assert.equal(firstMenu.link, 'https://open.spotify.com/track/1234567890123456789012', 'main view copies the song URL');
+  assert.equal(firstMenu.message, 'Song link copied', 'main view confirms the copy');
+  assert.ok(firstMenu.insideView, 'copy confirmation stays centered inside the main view above the playback bar');
   await evaluate(`document.activeElement?.blur(); document.getElementById('liquid-lyrics-overlay').dispatchEvent(new PointerEvent('pointermove', { bubbles: true }))`);
   assert.equal(await evaluate(`document.getElementById('liquid-lyrics-overlay').classList.contains('ll-pointer-active')`), true,
     'moving the pointer over the lyrics shows the main-view menu button');
@@ -302,6 +321,42 @@ try {
     'the main-view menu button hides again once the pointer rests');
   assert.ok(!firstMenu.inPanel && firstMenu.open && firstMenu.below && firstMenu.inside && firstMenu.onTop && firstMenu.focusClean,
     `main-view menu drops down from the corner without black focus ring before the button ever moves: ${JSON.stringify(firstMenu)}`);
+  const feedbackFilter = `getComputedStyle(document.querySelector('.ll-track-feedback')).backdropFilter`;
+  await evaluate('fixture.setLiquidGlassOn(true)');
+  await evaluate(`window.beforeGlassCopy = Spicetify.Player.data;
+    Spicetify.Player.data = { ...beforeGlassCopy, item: { uri: 'spotify:track:1234567890123456789012' } }`);
+  await until(`!document.querySelector('.ll-main-actions button').hidden`);
+  assert.ok(await evaluate(`(() => {
+    const button = document.querySelector('.ll-main-actions button');
+    const style = getComputedStyle(button);
+    const icon = button.querySelector('svg').getBoundingClientRect();
+    return button.offsetWidth === 32 && button.offsetHeight === 32 && Math.abs(icon.width - 20.8) < .1 &&
+      style.backgroundImage === 'none' && style.boxShadow === 'none' && style.backdropFilter === 'none';
+  })()`), 'main More button keeps its original size and bare icon at rest');
+  await evaluate(`document.querySelector('.ll-main-actions button').click()`);
+  await until(`getComputedStyle(document.querySelector('.ll-main-menu')).backdropFilter.includes('web-glass-lens-')`);
+  await evaluate(`document.querySelector('.ll-main-actions button').click()`);
+  await until(`document.querySelector('.ll-main-menu').hidden`);
+  await mainMenuState(true);
+  await until(`${feedbackFilter}.includes('web-glass-lens-')`);
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-track-feedback')).getPropertyValue('--ll-glass-material').trim()`),
+    'thick', 'copy feedback uses the track menu glass material');
+  await until(`document.querySelector('.ll-track-feedback').hidden`);
+  assert.equal(await evaluate(`document.querySelector('.ll-track-feedback').style.getPropertyValue('--ll-lens')`), '', 'expired feedback releases its lens');
+  await evaluate(`fixture.view.notify('Added lyrics for 2 songs.')`);
+  await until(`${feedbackFilter}.includes('web-glass-lens-')`);
+  assert.equal(await evaluate(`document.querySelector('.ll-track-feedback').textContent`), 'Added lyrics for 2 songs.', 'import feedback shares the glass surface');
+  await command('Emulation.setDeviceMetricsOverride', { width: 448, height: 964, deviceScaleFactor: 1, mobile: false });
+  assert.ok(await evaluate(`(() => {
+    fixture.view.notify('Play a song first, then add a lyrics file for it.', true);
+    const label = document.querySelector('.ll-feedback-label');
+    const toast = label.parentElement;
+    return label.clientHeight > parseFloat(getComputedStyle(label).lineHeight) * 1.5 &&
+      label.scrollWidth <= label.clientWidth && toast.scrollWidth <= toast.clientWidth &&
+      toast.offsetWidth <= document.getElementById('liquid-lyrics-overlay').clientWidth - 32;
+  })()`), 'a 400px lyrics view shows the entire import instruction across multiple lines');
+  await evaluate(`Spicetify.Player.data = beforeGlassCopy; delete window.beforeGlassCopy`);
+  await evaluate(`fixture.setLiquidGlassOn(false); localStorage.removeItem('liquid-lyrics:liquid-glass')`);
   const reports = [];
   for (const width of [400, 700, 1100, 1700]) {
     await command('Emulation.setDeviceMetricsOverride', { width: width + 48, height: 964, deviceScaleFactor: 1, mobile: false });
@@ -1456,18 +1511,26 @@ try {
     document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();
     [...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent==='Copy Song Link').click();`);
   assert.deepEqual(await evaluate('copiedLinks'),['https://open.spotify.com/track/1234567890123456789012'],'copy writes the selected song link');
+  assert.ok(await evaluate(`${feedbackFilter}.includes('blur(') && !${feedbackFilter}.includes('web-glass-lens-')`), 'classic feedback stays independent of Web Glass');
   assert.equal(await evaluate(`(()=>{const e=document.querySelector('.ll-track-feedback');return !e.hidden && e.dataset.state==='success' && e.textContent==='Song link copied' && e.closest('.ll-fullscreen')!==null;})()`),true,'copy confirmation appears inside full screen immediately');
   const feedbackLayout = await evaluate(`(()=>{const e=document.querySelector('.ll-track-feedback');const i=e.querySelector('.ll-feedback-icon svg');const l=e.querySelector('.ll-feedback-label');const er=e.getBoundingClientRect();const ir=i.getBoundingClientRect();const lr=l.getBoundingClientRect();return {centerDelta:Math.abs((er.left+er.width/2)-innerWidth/2),iconW:ir.width,iconH:ir.height,yDelta:Math.abs((ir.top+ir.height/2)-(lr.top+lr.height/2)),radius:getComputedStyle(e).borderRadius,wraps:lr.height>parseFloat(getComputedStyle(l).lineHeight)*1.4};})()`);
   assert.ok(feedbackLayout.centerDelta<=1 && feedbackLayout.iconW>=14 && feedbackLayout.iconH>=14 && feedbackLayout.yDelta<=1.5 && !feedbackLayout.wraps,`copy feedback layout is aligned and single-line: ${JSON.stringify(feedbackLayout)}`);
   assert.equal(await evaluate(`document.querySelector('.ll-track-feedback').getAttribute('role')`),'status','copy confirmation is announced without moving focus');
   await wait(180);
   await writeFile(resolve(out,'track-copy-feedback.png'),Buffer.from((await command('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  await evaluate(`navigator.clipboard.writeText=()=>new Promise(resolve=>{window.resolveSecondCopy=resolve;});
+    document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();
+    [...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent==='Copy Song Link').click();`);
   await wait(2400); await until(`document.querySelector('.ll-track-feedback').hidden`);
   assert.equal(await evaluate(`document.querySelector('.ll-track-feedback').hidden`),true,'copy confirmation expires inside full screen');
-  await evaluate(`navigator.clipboard.writeText=async()=>{throw new Error('Clipboard denied');};
+  await evaluate('resolveSecondCopy()');
+  assert.equal(await evaluate(`document.querySelector('.ll-track-feedback').hidden`),false,'previous confirmation expiring keeps a pending copy valid');
+  await evaluate(`fixture.setLiquidGlassOn(true); navigator.clipboard.writeText=async()=>{throw new Error('Clipboard denied');};
     document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();
     [...document.querySelectorAll('.ll-track-menu button')].find(b=>b.textContent==='Copy Song Link').click();`);
   assert.equal(await evaluate(`(()=>{const e=document.querySelector('.ll-track-feedback');return e.dataset.state==='error' && e.textContent==='Could not copy song link' && e.querySelector('.ll-feedback-icon svg')!==null;})()`),true,'clipboard failure receives immediate local feedback with error icon');
+  await until(`${feedbackFilter}.includes('web-glass-lens-')`);
+  await evaluate(`fixture.setLiquidGlassOn(false); localStorage.removeItem('liquid-lyrics:liquid-glass')`);
   assert.deepEqual(await evaluate('copyNotifications'),[],'copy feedback never queues a Spotify notification');
   await evaluate(`navigator.clipboard.writeText=()=>new Promise(resolve=>{window.finishCopy=resolve;});
     document.querySelector('.ll-track-actions > button[aria-haspopup="menu"]').click();
@@ -2002,12 +2065,30 @@ try {
   // Full screen draws only the full-screen element, so a sheet outside it would stay hidden.
   const settingsForming = await evaluate(`(()=>{fixture.setLiquidGlassOn(true);const c=document.querySelector('.ll-fullscreen-exit');c.focus();fixture.openSettings();const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect(),b=c.getBoundingClientRect();return{morphing:s.classList.contains('ll-morphing'),gap:Math.hypot(r.left+r.width/2-b.left-b.width/2,r.top+r.height/2-b.top-b.height/2),offsetTop:s.offsetTop,sheet:[r.left,r.top,r.width,r.height].map(Math.round),control:[b.left,b.top,b.width,b.height].map(Math.round)};})()`);
   assert.ok(settingsForming.morphing && settingsForming.gap < 2, `settings grow out of the control that opened them: ${JSON.stringify(settingsForming)}`);
+  const idleAction = `(() => {
+    const button = document.querySelector('.ll-settings-action:not(:disabled)');
+    const rim = getComputedStyle(button, '::before');
+    return [getComputedStyle(button).backdropFilter, rim.backdropFilter, rim.boxShadow];
+  })()`;
+  const openingRim = await evaluate(idleAction);
   await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
+  assert.deepEqual(await evaluate(idleAction), openingRim, 'idle button rim stays stable when settings finishes opening');
+  assert.deepEqual(openingRim.slice(0, 2), ['none', 'none'], 'idle actions do not refract the changing sheet backdrop');
   const settingsSettled = await evaluate(`(()=>{const s=document.querySelector('.ll-settings'),r=s.getBoundingClientRect();return{offsetTop:s.offsetTop,centerGap:Math.abs(r.top+r.height/2-innerHeight/2),hasSurface:!!document.querySelector('.ll-morph-surface')};})()`);
   assert.ok(settingsSettled.offsetTop === settingsForming.offsetTop && settingsSettled.centerGap < 2 && !settingsSettled.hasSurface,
     `settings stay centered with zero vertical shift after opening: ${JSON.stringify({ settingsForming, settingsSettled })}`);
   const settingsOnTop = await evaluate(`(()=>{const f=document.fullscreenElement,b=document.querySelector('.ll-settings-backdrop');return{contains:!!f?.contains(b),fullscreenId:f?.id??null,backdropParent:b?.parentElement?.id||b?.parentElement?.tagName||null,hasFullscreenClass:!!document.querySelector('#liquid-lyrics-overlay.ll-fullscreen')};})()`);
   assert.ok(settingsOnTop.contains, `settings open on top of full screen: ${JSON.stringify(settingsOnTop)}`);
+  await evaluate(`document.dispatchEvent(new Event('fullscreenchange'))`);
+  assert.ok(await evaluate(`document.activeElement.id === 'll-settings-title' &&
+    getComputedStyle(document.querySelector('.ll-settings-close')).outlineStyle === 'none'`),
+    'late fullscreenchange preserves settings title focus without adding a ring to Close');
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  assert.ok(await evaluate(`document.activeElement.matches('.ll-settings-close:focus-visible') &&
+    getComputedStyle(document.activeElement).outlineStyle === 'solid' &&
+    document.activeElement.style.getPropertyValue('--ll-lens').includes('web-glass-lens-') &&
+    getComputedStyle(document.activeElement, '::before').backdropFilter.includes('web-glass-lens-')`), 'Tab visibly focuses Close and activates its glass lens');
   await evaluate('document.exitFullscreen()');
   await wait(200); await until(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`);
   assert.equal(await evaluate(`document.querySelector('.ll-fullscreen')===null && fixture.view.getIsVisible()`),true,'browser exit restores main view');
@@ -2025,7 +2106,26 @@ try {
   assert.equal(await evaluate(`[...document.querySelectorAll('.ll-settings-label')].some(l => l.textContent === 'Glass pop-out menus' || l.textContent === 'Clear glass menus')`), false, 'separate pop-out and clear glass switches are replaced by the single Liquid Glass switch');
   assert.ok(await evaluate(`${liquidGlassSwitch}.getAttribute('aria-checked') === 'false' && ${sheetGlass}.includes('brightness(0.9)') && !document.querySelector('.ll-glass-switch') && !document.querySelector('.ll-glass-segmented')`),
     'Liquid Glass is off by default with classic grey glass and plain controls');
+  await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await evaluate(`${liquidGlassSwitch}.click()`);
+  await until(`${sheetGlass}.includes('web-glass-lens-')`);
+  const settingsClose = await evaluate(`(() => {
+    const r = document.querySelector('.ll-settings-close').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  await command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...settingsClose });
+  await until(`(() => {
+    const b = document.querySelector('.ll-settings-close');
+    return b.style.getPropertyValue('--ll-lens').includes('web-glass-lens-') &&
+      getComputedStyle(b, '::before').backdropFilter.includes('web-glass-lens-') &&
+      Number(b.style.getPropertyValue('--ll-light')) > 0;
+  })()`);
+  const noButtonGlass = `b => ['--ll-lens', '--ll-light', '--ll-light-angle', '--ll-px', '--ll-py']
+    .every(name => !b.style.getPropertyValue(name))`;
+  assert.ok(await evaluate(`[...document.querySelectorAll('.ll-settings-action')].every(${noButtonGlass})`),
+    'hovering Close leaves idle Settings actions without lenses or pointer lighting');
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.ll-settings-body')).scrollbarWidth`),
+    'thin', 'settings keeps the original scrollbar width');
   assert.ok(await evaluate(`localStorage.getItem('liquid-lyrics:liquid-glass') === 'on' && document.documentElement.classList.contains('ll-liquid-glass') && ${sheetGlass}.includes('brightness(0.38)') && !!document.querySelector('.ll-glass-switch') && !!document.querySelector('.ll-glass-segmented')`),
     'turning Liquid Glass on enables clear glass menus, glass switches, and glass segmented controls live');
   // The switch's knob is the slider's lens: a press lifts it clear in place, and the change carries it across.
@@ -2059,6 +2159,9 @@ try {
   await evaluate('fixture.openSettings()');
   await until(`!document.querySelector('.ll-settings').classList.contains('ll-morphing')`);
   await evaluate(`${liquidGlassSwitch}.click()`);
+  assert.ok(await evaluate(`!document.querySelector('.ll-settings .ll-glass-press') &&
+    [...document.querySelectorAll('.ll-settings-close, .ll-settings-action')].every(${noButtonGlass})`),
+    'classic mode releases button lenses, lighting and press behavior');
   assert.ok(await evaluate(`localStorage.getItem('liquid-lyrics:liquid-glass') === 'off' && !document.documentElement.classList.contains('ll-liquid-glass') && ${sheetGlass}.includes('brightness(0.9)') && !document.querySelector('.ll-glass-switch') && !document.querySelector('.ll-glass-segmented')`),
     'turning Liquid Glass off restores classic grey glass and plain controls live');
   await evaluate('fixture.closeSettings()');
@@ -2106,6 +2209,8 @@ try {
     'kimi', 'changing romanization position rebuilds romanized lyrics');
   // The chosen position is a white pill that slides between the labels as the slider's lens when Liquid Glass is on.
   await evaluate(`fixture.setLiquidGlassOn(true)`);
+  // GlassSegmented attaches the face synchronously but draws its first inset on the next frame.
+  await until(`document.querySelector('.ll-glass-segmented .ll-segmented-face')?.style.clipPath.startsWith('inset(')`);
   const pillState = `(()=>{const g=document.querySelector('.ll-glass-segmented'),f=g.querySelector('.ll-segmented-face'),l=g.querySelector('.ll-glass-thumb'),m=/inset\\(([-\\d.]+)px ([-\\d.]+)px ([-\\d.]+)px ([-\\d.]+)px/.exec(f.style.clipPath),w=g.offsetWidth,left=+m[4],right=w-+m[2];return{center:(left+right)/2,width:right-left,lift:Number(l.style.getPropertyValue('--ll-thumb-lift')),lens:Number(l.style.opacity),face:Number(f.style.getPropertyValue('--ll-face'))};})()`;
   const cellOf = label => `(b=>({center:b.offsetLeft+b.offsetWidth/2,width:b.offsetWidth}))([...document.querySelectorAll('.ll-settings-segmented button')].find(b=>b.textContent===${JSON.stringify(label)}))`;
   const [above, below] = [await evaluate(cellOf('Above')), await evaluate(cellOf('Below'))];

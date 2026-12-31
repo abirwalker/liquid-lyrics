@@ -87,7 +87,7 @@ export class GlassPress {
     if (!isLiquidGlassOn()) return;
     if (!event.isPrimary || event.button !== 0) return;
     const press = this.presses.get(event.currentTarget as HTMLElement);
-    if (!press) return;
+    if (!press || press.button.matches(':disabled')) return;
     // WebGL2 fullscreen glass drives press motion directly when active; skip CSS press to avoid double deformation.
     if (press.button.hasAttribute('data-web-glass') || press.button.closest('[data-webgl-glass]')) return;
     this.release();

@@ -11,7 +11,7 @@ import { isLiquidGlassOn, onLiquidGlassChange, setLiquidGlassOn } from '../stora
 import { GlassMorph, originOf, type Origin } from './glass-morph';
 import { GlassSegmented } from './glass-segmented';
 import { GlassSwitch } from './glass-switch';
-import { LiveGlass } from './live-glass';
+import { sheetGlass } from './glass-controls';
 import { mountSheet } from './sheet-host';
 
 const CHANGELOG_URL = 'https://github.com/abirwalker/liquid-lyrics/blob/master/Extension/CHANGELOG.md';
@@ -388,7 +388,7 @@ export function isSettingsOpen(): boolean {
  */
 export function openSettings(actions: SettingsActions, from?: Origin): void {
   if (current) {
-    current.sheet.querySelector<HTMLElement>('.ll-settings-close')?.focus({ preventScroll: true });
+    current.sheet.querySelector<HTMLElement>('#ll-settings-title')?.focus({ preventScroll: true });
     return;
   }
   closing?.finish();
@@ -403,6 +403,7 @@ export function openSettings(actions: SettingsActions, from?: Origin): void {
 
   const title = document.createElement('h2');
   title.id = 'll-settings-title';
+  title.tabIndex = -1;
   title.textContent = 'Settings';
   const close = closeButton();
 
@@ -448,7 +449,7 @@ export function openSettings(actions: SettingsActions, from?: Origin): void {
   cleanups.push(() => {
     for (const control of glassControls) control.dispose();
   });
-  const glass = new LiveGlass([sheet, ...glassThumbs]);
+  const glass = sheetGlass(sheet, glassThumbs);
   const morph = new GlassMorph(sheet);
 
   const onKey = (event: KeyboardEvent) => {
@@ -508,7 +509,8 @@ export function openSettings(actions: SettingsActions, from?: Origin): void {
     sheet.classList.add('ll-grows');
     morph.open(from ?? controlOrigin(returnFocus));
   }
-  close.focus({ preventScroll: true });
+  // Announce the dialog without highlighting Close as if the user had tabbed to it.
+  title.focus({ preventScroll: true });
 }
 
 function controlOrigin(control: HTMLElement | null): Origin | null {
