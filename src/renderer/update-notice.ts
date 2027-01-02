@@ -1,5 +1,6 @@
 import { isLiquidGlassOn } from '../storage/experiments';
 import { markUpdateSeen } from '../storage/seen-version';
+import { formatBuildLabel } from '../utils/logger';
 import { GlassMorph, type Origin } from './glass-morph';
 import { sheetGlass } from './glass-controls';
 import { mountSheet } from './sheet-host';
@@ -55,7 +56,7 @@ export function showUpdateNotice(version: string, changes: readonly string[],
   title.textContent = 'Liquid Lyrics updated';
   const subtitle = document.createElement('p');
   subtitle.className = 'll-update-notice-version';
-  subtitle.textContent = `Version ${version}`;
+  subtitle.textContent = formatBuildLabel(version).updateSubtitle;
   const { button: close, progress } = closeButton();
   card.append(close, title, subtitle);
 

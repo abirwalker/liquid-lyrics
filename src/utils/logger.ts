@@ -36,6 +36,30 @@ export const isDev: boolean =
     ? Boolean(__SPICE_CREATOR_DEV__)
     : typeof process !== 'undefined' && process.env?.NODE_ENV === 'development';
 
+export const devBranch: string =
+  isDev && typeof __LIQUID_LYRICS_DEV_BRANCH__ === 'string'
+    ? __LIQUID_LYRICS_DEV_BRANCH__.trim()
+    : '';
+
+export function formatBuildLabel(version: string, dev = isDev, branch = devBranch) {
+  if (!dev) {
+    return {
+      footer: `Liquid Lyrics ${version}`,
+      footerTitle: '',
+      changesNote: `Changes in version ${version}`,
+      updateSubtitle: `Version ${version}`,
+    };
+  }
+  const cleanBranch = branch.trim();
+  const suffix = cleanBranch ? ` (${cleanBranch})` : '';
+  return {
+    footer: `Liquid Lyrics development build${suffix}`,
+    footerTitle: `Liquid Lyrics development build${suffix}`,
+    changesNote: 'Changes in development build',
+    updateSubtitle: `Development build${suffix}`,
+  };
+}
+
 function getStorage(key: string): string | null {
   try {
     return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
