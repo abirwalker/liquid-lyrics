@@ -1,9 +1,29 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { defineConfig } from "@spicemod/creator";
 import { name, version } from "./package.json";
 
 const subcommand = process.argv.slice(2).find((arg) => !arg.startsWith("-"));
 const isDev = subcommand === "dev";
+
+function readDevBranch(): string {
+  if (!isDev) return "";
+  try {
+    const branch = execFileSync("git", ["branch", "--show-current"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (branch) return branch;
+    return execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return "";
+  }
+}
+
+const devBranch = readDevBranch();
 
 const AMLL_CONSOLE_BANNER =
   'globalThis.__amllConsole??=(()=>{const n=()=>{};return{log:n,debug:n,warn:n,error:n,groupCollapsed:n,groupEnd:n};})();';
@@ -38,6 +58,7 @@ const BUILD_DEFINE = {
   __LIQUID_LYRICS_VERSION__: JSON.stringify(version),
   __LIQUID_LYRICS_CSS_ID__: JSON.stringify(cssId),
   __LIQUID_LYRICS_CHANGES__: JSON.stringify(changes),
+  __LIQUID_LYRICS_DEV_BRANCH__: JSON.stringify(devBranch),
 };
 
 export default defineConfig({

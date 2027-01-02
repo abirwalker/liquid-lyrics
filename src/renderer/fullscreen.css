@@ -970,7 +970,13 @@
   border-top: 1px solid rgb(255 255 255 / 8%);
   color: rgb(255 255 255 / 64%);
 }
-.ll-settings-footer div { display: flex; gap: 16px; }
+.ll-settings-footer > span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ll-settings-footer div { display: flex; flex: none; gap: 16px; }
 .ll-settings-segmented {
   display: flex;
   flex: none;

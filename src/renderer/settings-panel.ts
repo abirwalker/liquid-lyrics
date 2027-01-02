@@ -1,7 +1,7 @@
 import { defaultCache } from '../storage/cache';
 import { clearMarkedInstrumental, countMarkedInstrumental, isMarkedInstrumental } from '../storage/instrumental-marks';
 import { lyricsFiles } from '../storage/lyrics-files';
-import { enableLLDebug, isDebugLogging } from '../utils/logger';
+import { enableLLDebug, formatBuildLabel, isDebugLogging, isDev } from '../utils/logger';
 import { formatMegabytes, LINDERA_WASM_BYTES, linderaStore, type JapaneseDictState } from '../lyrics/lindera-store';
 import {
   isAutoRomanizeOn, isRomanizationOn, isRomanizationSwapped, romanizationPosition,
@@ -423,21 +423,24 @@ export function openSettings(actions: SettingsActions, from?: Origin): void {
   };
   const body = document.createElement('div');
   body.className = 'll-settings-body';
+  const build = formatBuildLabel(actions.version);
   body.append(
     group('Lyrics', savedLyricsRow(actions), instrumentalRow(actions), ...lyricsFileRows(actions, () => dismiss(false))),
     group('Romanization', ...romanizationRows(actions, fn => cleanups.push(fn), registerGlass)),
     group('Experimental', liquidGlassRow(registerGlass)),
     group('About',
-      settingRow("What's new", `Changes in version ${actions.version}`, whatsNew).row,
+      settingRow("What's new", build.changesNote, whatsNew).row,
       debugRow(registerGlass)),
   );
 
   const footer = document.createElement('div');
   footer.className = 'll-settings-footer';
   const version = document.createElement('span');
-  version.textContent = `Liquid Lyrics ${actions.version}`;
+  version.textContent = build.footer;
+  if (build.footerTitle) version.title = build.footerTitle;
   const links = document.createElement('div');
-  links.append(link('Changelog', CHANGELOG_URL), link('Report a problem', ISSUES_URL));
+  if (!isDev) links.append(link('Changelog', CHANGELOG_URL));
+  links.append(link('Report a problem', ISSUES_URL));
   footer.append(version, links);
 
   sheet.append(title, close, body, footer);

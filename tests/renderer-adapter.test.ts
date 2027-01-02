@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { convertToAmllLines } from '../src/renderer/adapter';
+import { formatBuildLabel } from '../src/utils/logger';
 import type { LyricsResult } from '../src/types/types';
 
 function runAdapterTests() {
@@ -499,6 +500,25 @@ function runAdapterTests() {
     'swapping mixed English + Korean words preserves spaces around unromanized words');
   assert.equal(mixedSwap[0].words.find(word => word.word.trim() === 'joahae')?.romanWord, '좋아해',
     'swapped Korean word keeps its original word timed underneath');
+
+  assert.deepEqual(formatBuildLabel('1.5.0', false, 'abirwalker/settings-web-glass'), {
+    footer: 'Liquid Lyrics 1.5.0',
+    footerTitle: '',
+    changesNote: 'Changes in version 1.5.0',
+    updateSubtitle: 'Version 1.5.0',
+  }, 'production builds always show the release version without branch names');
+  assert.deepEqual(formatBuildLabel('1.5.0', true, 'abirwalker/settings-web-glass'), {
+    footer: 'Liquid Lyrics development build (abirwalker/settings-web-glass)',
+    footerTitle: 'Liquid Lyrics development build (abirwalker/settings-web-glass)',
+    changesNote: 'Changes in development build',
+    updateSubtitle: 'Development build (abirwalker/settings-web-glass)',
+  }, 'development builds show a single-line development build label with the full branch name');
+  assert.deepEqual(formatBuildLabel('1.5.0', true, ''), {
+    footer: 'Liquid Lyrics development build',
+    footerTitle: 'Liquid Lyrics development build',
+    changesNote: 'Changes in development build',
+    updateSubtitle: 'Development build',
+  }, 'development builds omit parentheses when no git branch is available');
 
   console.log('All AMLL renderer adapter tests passed successfully!');
 }
